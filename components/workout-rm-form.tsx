@@ -12,7 +12,7 @@
 
 import { useId, useState, type FormEvent } from "react";
 import { isValidRm, lowRmWarning, makeBase, RM_MAX, RM_MIN, setTotals, type WorkoutRm } from "@/lib/workout";
-import { formatShortDate, ladderText } from "./workout-shared";
+import { formatShortDate, INJURY_RETEST_NOTE, ladderText } from "./workout-shared";
 
 export type WorkoutRmFormMode = "setup" | "retest" | "remeasure";
 
@@ -39,6 +39,7 @@ export default function WorkoutRmForm({
   disabled,
   submitLabel,
   danger = false,
+  injury = false,
   onSubmit,
   onCancel,
 }: {
@@ -53,6 +54,8 @@ export default function WorkoutRmForm({
   submitLabel: string;
   /** 도중 재측정 확인 패널 안이면 true — danger는 확인 패널에만(DESIGN §2) */
   danger?: boolean;
+  /** 부상 휴식에서 복귀하며 재는가(§19-10) — 측정 안내에 "아프지 않은 범위에서만" 한 줄을 더한다 */
+  injury?: boolean;
   onSubmit: (v: WorkoutRmFormValue) => void;
   onCancel?: () => void;
 }) {
@@ -83,6 +86,12 @@ export default function WorkoutRmForm({
       {mode !== "setup" && (
         <p className="u-box t-question-ko text-ink">
           📏 엄격한 정자세로, 반동 없이 — <b className="font-medium">오늘 하루만 최대치</b>로 재 보세요.
+          {injury && (
+            <>
+              <br />
+              🩹 {INJURY_RETEST_NOTE}
+            </>
+          )}
         </p>
       )}
 

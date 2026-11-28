@@ -27,6 +27,9 @@ import type {
   WorkoutEventKind,
   WorkoutExercise,
   WorkoutHistoryRow,
+  WorkoutInjuryLogRow,
+  WorkoutInjuryRest,
+  WorkoutJournalRow,
   WorkoutLogRow,
   WorkoutRm,
   WorkoutStep,
@@ -54,6 +57,9 @@ export type {
   WorkoutEventKind,
   WorkoutExercise,
   WorkoutHistoryRow,
+  WorkoutInjuryLogRow,
+  WorkoutInjuryRest,
+  WorkoutJournalRow,
   WorkoutLogRow,
   WorkoutRm,
   WorkoutStep,
@@ -158,3 +164,31 @@ export type WorkoutUndoResponse =
       rev: number;
     }
   | WorkoutErrorBody<"invalid_input" | "not_found" | "conflict" | "not_active" | "empty" | "prod_guard" | "save_failed">;
+
+// ===========================================================================
+// 부상 휴식 시작·복귀(이어서 하기) — `POST /api/workout/injury` (SPEC §19-10, prod-guard 대상 아님)
+// ===========================================================================
+
+/**
+ * `action` start = 오늘(KST)부터 부상 휴식, end = 오늘로 닫기(시작한 날이면 통째로 지움 — 잘못 누름 정정).
+ * `note`는 start에만 의미(선택, trim 후 1~40자 — 빈 문자열·공백은 서버가 null로). end에선 무시한다(null로 보낸다).
+ * "RM 다시 재기"로 복귀하는 길은 이 라우트가 아니라 `/api/workout/cycle`이다(새 사이클 시작이 열린 부상 휴식을 닫는다).
+ */
+export interface WorkoutInjuryRequest {
+  cycleId: string;
+  expectedRev: number;
+  action: "start" | "end";
+  note: string | null;
+}
+
+/** 응답·에러 enum·상태 코드는 기록(`/api/workout/log`)과 같다 — stale_state = 이미 부상 휴식 중 / 열린 것 없음 / 같은 날 재시작 */
+export type WorkoutInjuryResponse =
+  | {
+      ok: true;
+      cycleId: string;
+      /** 변경 뒤 rev(다음 요청의 expectedRev) */
+      rev: number;
+      /** 변경 뒤 이 사이클의 부상 휴식 전부(시작일 순) */
+      injuryRests: WorkoutInjuryRest[];
+    }
+  | WorkoutErrorBody<"invalid_input" | "not_found" | "conflict" | "stale_state" | "not_active" | "save_failed">;

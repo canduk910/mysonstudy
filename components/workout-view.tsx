@@ -16,6 +16,9 @@
  * - 총 운동 소요시간(§19-8): 오늘 기록 카드·이번 사이클 누적·지난 사이클·📒 운동 기록에 엔진이 실어 준 값(`EventDuration`·
  *   `DurationTotal`·`WorkoutLogRow`)을 workout-shared의 포맷 함수로 옮기기만 한다(실측 `14분 12초` / 근사 `약 13분` / 섞인 합계 `약 …`).
  *   세션 없이 하는 기록(✓ 전부 해냈어요·✗ 실패 기록)은 잴 수 없어 `durationSec: null`로 보낸다 → 근사치로 보인다.
+ * - 부상 휴식(§19-10): 하단 링크 🩹 부상 휴식 시작 → 확인 패널(메모 선택) → `/api/workout/injury` start. `injury` 오늘 카드는 안전 안내와
+ *   복귀 패널(두 길 — 📏 RM 다시 재기 = `/api/workout/cycle`(기본·7일 이상이면 "권장") / ▶ 이어서 하기 = `/api/workout/injury` end).
+ *   세트표·▶ 운동 시작·계획표 ▶·앞으로 3일·오늘 목표 합계는 엔진이 준 값대로 숨는다(upcoming 빈 배열·plan current 없음).
  * - 마지막 기록 취소·RM 다시 재기는 화면 하단에 작게, **화면 안 두 단계 확인 패널**(ja-dialog-library-view 관용구).
  *   `danger`는 이 확인 패널에만 쓴다(DESIGN §2). 완료/실패 표시는 accent·ink-3 명도 차 + 글리프(초록·빨강 금지).
  */
@@ -27,6 +30,9 @@ import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 import {
   CYCLE_DAYS,
   DEFAULT_RM,
+  INJURY_NOTE_MAX,
+  INJURY_RETEST_RECOMMEND_DAYS,
+  RETEST_DAY,
   SETS_PER_EXERCISE,
   supersetSteps,
   TOTAL_WORKOUT_DAYS,
@@ -47,9 +53,11 @@ import type {
   WorkoutCycleRequest,
   WorkoutCycleResponse,
   WorkoutHistoryRow,
+  WorkoutInjuryRequest,
+  WorkoutInjuryResponse,
+  WorkoutJournalRow,
   WorkoutLogRequest,
   WorkoutLogResponse,
-  WorkoutLogRow,
   WorkoutUndoRequest,
   WorkoutUndoResponse,
 } from "@/lib/workout-contract";
@@ -71,6 +79,9 @@ import {
   formatDotDate,
   formatKstTime,
   formatShortDate,
+  INJURY_SAFETY_LINES,
+  INJURY_START_TEXT,
+  injuryLogText,
   isStaleStatus,
   ladderText,
   NETWORK_ERROR_KO,
@@ -95,12 +106,13 @@ export interface WorkoutViewProps {
   snapshot: CycleSnapshot | null;
   /** 닫힌 사이클 — cycleNo 내림차순, RM 변화는 다음 사이클 rm에서 파생(nextRm) */
   history: WorkoutHistoryRow[];
-  /** 📒 운동 기록 — 모든 사이클의 사건, 최신 먼저(엔진 workoutLog, §19-8) */
-  log: WorkoutLogRow[];
+  /** 📒 운동 기록 — 모든 사이클의 사건 + 부상 휴식, 날짜 순 최신 먼저(엔진 workoutJournal, §19-8·§19-10) */
+  log: WorkoutJournalRow[];
 }
 
-type Busy = "complete" | "fail" | "undo" | "cycle";
-type Panel = "undo" | "remeasure" | null;
+type Busy = "complete" | "fail" | "undo" | "cycle" | "injury";
+/** 하단 확인 패널 — 기록 취소·RM 다시 재기·부상 휴식 시작 / 부상 휴식 카드의 복귀 패널 */
+type Panel = "undo" | "remeasure" | "injury_start" | "injury_return" | null;
 
 /** 계획표의 쉬는 날 이름 — DayKind 표시 매핑 */
 const REST_KIND_KO: Record<Exclude<DayKind, "workout">, string> = {
@@ -113,8 +125,8 @@ function rmChange(from: number, to: number | undefined): string {
   return to === undefined || to === from ? String(from) : `${from} → ${to}`;
 }
 
-/** 브리핑 셋째 줄 — 오늘 목표 합계(운동일) 또는 오늘의 성격(변형에서만 파생) */
-function todayGoalText(t: TodayStatus): string {
+/** 브리핑 셋째 줄 — 오늘 목표 합계(운동일) 또는 오늘의 성격(변형에서만 파생). 부상 휴식 중엔 숨긴다(null, §19-10) */
+function todayGoalText(t: TodayStatus): string | null {
   switch (t.kind) {
     case "workout":
       return `오늘 목표 풀업 ${t.totals.pullup}회 · 푸시업 ${t.totals.pushup}회`;
@@ -128,6 +140,8 @@ function todayGoalText(t: TodayStatus): string {
       return "오늘은 RM 재측정";
     case "not_started":
       return `시작까지 ${t.daysUntil}일`;
+    case "injury":
+      return null;
   }
 }
 
@@ -139,6 +153,10 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
   /** 세션 자동 완료가 409를 받았다 — 새로고침 뒤 같은 Day의 recorded_today(성공)면 성공으로 보인다(§19-6) */
   const [verify, setVerify] = useState<{ day: number; fallbackKo: string } | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
+  /** 부상 휴식 시작 메모(선택, 40자) */
+  const [injuryNote, setInjuryNote] = useState("");
+  /** 복귀 패널의 길 — 기본은 RM 다시 재기(§19-10 "권장 기본") */
+  const [returnWay, setReturnWay] = useState<"remeasure" | "resume">("remeasure");
 
   // ✗ 실패 기록(세션 없이) — 운동·세트·횟수
   const [failOpen, setFailOpen] = useState(false);
@@ -295,6 +313,23 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
     void mutate<WorkoutUndoResponse>("undo", "/api/workout/undo", body, () => setPanel(null));
   }
 
+  function startInjury() {
+    if (!snap) return;
+    const body: WorkoutInjuryRequest = { cycleId: snap.cycleId, expectedRev: snap.rev, action: "start", note: injuryNote.trim() || null };
+    void mutate<WorkoutInjuryResponse>("injury", "/api/workout/injury", body, () => {
+      setPanel(null);
+      setInjuryNote("");
+      clearSavedSession(); // 멈춘 세션 진행은 낡은 것이다 — 복귀하면 새로 연다
+    });
+  }
+
+  /** ▶ 이어서 하기 — 부상 휴식을 오늘로 닫는다(시작한 날이면 통째로 지움). RM 다시 재기 길은 startCycle(/api/workout/cycle)이다 */
+  function endInjury() {
+    if (!snap) return;
+    const body: WorkoutInjuryRequest = { cycleId: snap.cycleId, expectedRev: snap.rev, action: "end", note: null };
+    void mutate<WorkoutInjuryResponse>("injury", "/api/workout/injury", body, () => setPanel(null));
+  }
+
   function startCycle(v: WorkoutRmFormValue) {
     const body: WorkoutCycleRequest = {
       pullupRm: v.pullupRm,
@@ -439,6 +474,41 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
   const failTarget = t.kind === "workout" ? t.target[failEx][failSet] : 0;
   const upcomingList = t.kind === "retest" ? [] : snap.upcoming;
 
+  /**
+   * RM 다시 재기(새 사이클) 확인 블록 — 하단 링크의 패널과 부상 휴식 복귀 패널(§19-10)이 같이 쓴다.
+   * `injury`면 측정 안내에 "아프지 않은 범위에서만" 한 줄이 붙는다. 새 사이클 시작이 열린 부상 휴식을 오늘로 닫는다(엔진 decideStart).
+   */
+  const remeasureBlock = (injury: boolean) => (
+    <div role="group" aria-label="RM 다시 재기 확인" className={snap.eventCount > 0 ? s.dangerPanel : "u-box"}>
+      <p className="t-list-title">RM 다시 재기 — 새 사이클</p>
+      {snap.eventCount > 0 ? (
+        <p className="t-caption mt-1">
+          지금 사이클 {snap.cycleNo}(기록 {snap.eventCount}건)은 지우지 않고 보관하고, 새 RM으로 사이클을 새로 시작해요.{" "}
+          <span className="font-medium text-danger">지금 사이클로는 돌아갈 수 없어요.</span>
+        </p>
+      ) : (
+        <p className="t-caption mt-1">아직 기록이 없어서 이 사이클의 RM·시작일만 새로 고쳐 써요.</p>
+      )}
+      <div className="mt-3">
+        <WorkoutRmForm
+          mode="remeasure"
+          initialRm={snap.rm}
+          // 기록 0건이면 사실상 설정 고치기 — 지금 시작일 선택을 그대로 둔다. 기록이 있으면 재측정 기본값(내일).
+          defaultStart={snap.eventCount === 0 && snap.startDate !== tomorrow ? "today" : "tomorrow"}
+          today={today}
+          tomorrow={tomorrow}
+          disabled={locked}
+          // 기록 0건은 제자리 고치기(비파괴 — prod-guard 대상 아님)라 위험색을 쓰지 않는다
+          danger={snap.eventCount > 0}
+          injury={injury}
+          submitLabel={snap.eventCount > 0 ? "새 사이클 시작" : "이대로 고치기"}
+          onSubmit={startCycle}
+          onCancel={() => setPanel(null)}
+        />
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex flex-col gap-6">
       {notices}
@@ -447,6 +517,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
       <section aria-label="브리핑" className="u-box flex flex-col gap-1">
         <p className="t-section-title">
           Day {t.displayDay} / {CYCLE_DAYS} · 사이클 {snap.cycleNo}
+          {t.kind === "injury" && " · 🩹 부상 휴식 중"}
         </p>
         <p className="t-question-ko text-ink">
           완료 {snap.progress.done}/{snap.progress.total}일 ({snap.progress.pct}%)
@@ -454,7 +525,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
         <div className={s.progress} aria-hidden>
           <div className={s.progressFill} style={{ width: `${snap.progress.pct}%` }} />
         </div>
-        <p className="t-question-ko text-ink">{todayGoalText(t)}</p>
+        {todayGoalText(t) !== null && <p className="t-question-ko text-ink">{todayGoalText(t)}</p>}
         <p className="t-caption mt-1">⚠️ {WORKOUT_CAUTIONS.join(" · ")}</p>
       </section>
 
@@ -623,6 +694,87 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
             </>
           )}
 
+          {t.kind === "injury" && (
+            <>
+              <h2 className="t-section-title">
+                🩹 부상 휴식 {t.days}일째{t.note ? ` · ${t.note}` : ""}
+              </h2>
+              <p className="t-question-ko text-ink">
+                {formatShortDate(t.since)}부터 · 사다리는 Day {t.resumeDay}에서 기다려요
+              </p>
+              <ul className="u-box flex list-disc flex-col gap-1 pl-8" aria-label="안전 안내">
+                {INJURY_SAFETY_LINES.map((line) => (
+                  <li key={line} className="t-question-ko text-ink">
+                    {line}
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                className="u-btn u-btn-primary"
+                aria-expanded={panel === "injury_return"}
+                disabled={locked}
+                onClick={() => {
+                  setPanel((p) => (p === "injury_return" ? null : "injury_return"));
+                  setReturnWay("remeasure");
+                  setErrorKo(null);
+                }}
+              >
+                복귀하기
+              </button>
+
+              {panel === "injury_return" && (
+                <div role="group" aria-label="복귀 방법" className="flex flex-col gap-3">
+                  <p className="t-list-title">어떻게 복귀할까요?</p>
+                  <div className="flex flex-col gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={returnWay === "remeasure"}
+                      disabled={locked}
+                      onClick={() => setReturnWay("remeasure")}
+                      className={`u-btn ${returnWay === "remeasure" ? "border-accent bg-accent-soft text-accent-ink" : "u-btn-secondary"}`}
+                    >
+                      📏 RM 다시 재기(새 사이클)
+                      {t.days >= INJURY_RETEST_RECOMMEND_DAYS && <span className="u-chip u-chip-accent ml-2">권장</span>}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={returnWay === "resume"}
+                      disabled={locked}
+                      onClick={() => setReturnWay("resume")}
+                      className={`u-btn ${returnWay === "resume" ? "border-accent bg-accent-soft text-accent-ink" : "u-btn-secondary"}`}
+                    >
+                      ▶ 이어서 하기
+                    </button>
+                  </div>
+                  {returnWay === "remeasure" ? (
+                    remeasureBlock(true)
+                  ) : (
+                    <div className="u-box flex flex-col gap-3">
+                      <p className="t-question-ko text-ink">
+                        {t.resumeDay === RETEST_DAY
+                          ? `멈췄던 RM 재측정(Day ${RETEST_DAY})으로 돌아가요`
+                          : `멈췄던 Day ${t.resumeDay} 목표 그대로예요`}{" "}
+                        — 쉰 기간이 길면 RM을 다시 재는 게 안전해요.
+                      </p>
+                      {t.resumeTargetDay !== t.resumeDay && (
+                        <p className="t-caption">실패 후 복귀 중이었어요 — Day {t.resumeTargetDay} 목표로 한 번 하고 Day {t.resumeDay}에 다시 도전해요.</p>
+                      )}
+                      <div className="flex gap-2">
+                        <button type="button" className="u-btn u-btn-primary flex-1" onClick={endInjury} disabled={locked}>
+                          {busy === "injury" ? "저장하는 중…" : "이어서 하기"}
+                        </button>
+                        <button type="button" className="u-btn u-btn-secondary flex-1" onClick={() => setPanel(null)} disabled={locked}>
+                          취소
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
           {t.kind === "retest" && (
             <>
               <h2 className="t-section-title">🏁 사이클 {snap.cycleNo} 완주 — 오늘은 RM 재측정</h2>
@@ -756,7 +908,56 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
               📏 RM 다시 재기(새 사이클)
             </button>
           )}
+          {/* 시작할 수 있을 때만(엔진 canStartInjury — 서버 decideInjury start와 같은 정의, QA F2) */}
+          {snap.canStartInjury && !sessionOpen && (
+            <button
+              type="button"
+              className="u-navbtn"
+              aria-expanded={panel === "injury_start"}
+              disabled={locked}
+              onClick={() => {
+                setPanel((p) => (p === "injury_start" ? null : "injury_start"));
+                setErrorKo(null);
+              }}
+            >
+              🩹 부상 휴식 시작
+            </button>
+          )}
         </div>
+
+        {!snap.canStartInjury && snap.injuryEndedToday && t.kind !== "injury" && (
+          <p className="t-caption">🩹 오늘 복귀했어요 — 부상 휴식은 내일부터 다시 시작할 수 있어요.</p>
+        )}
+
+        {panel === "injury_start" && snap.canStartInjury && (
+          <div role="group" aria-label="부상 휴식 시작 확인" className="u-box flex flex-col gap-3">
+            <p className="t-list-title">🩹 부상 휴식 시작</p>
+            <p className="t-caption">{INJURY_START_TEXT}</p>
+            <div>
+              <label htmlFor="workout-injury-note" className="u-label">
+                메모 (선택)
+              </label>
+              <input
+                id="workout-injury-note"
+                className="u-input"
+                type="text"
+                maxLength={INJURY_NOTE_MAX}
+                placeholder="예: 왼쪽 어깨"
+                value={injuryNote}
+                disabled={locked}
+                onChange={(e) => setInjuryNote(e.target.value)}
+              />
+            </div>
+            <div className="flex gap-2">
+              <button type="button" className="u-btn u-btn-primary flex-1" onClick={startInjury} disabled={locked}>
+                {busy === "injury" ? "저장하는 중…" : "🩹 부상 휴식 시작"}
+              </button>
+              <button type="button" className="u-btn u-btn-secondary flex-1" onClick={() => setPanel(null)} disabled={locked}>
+                취소
+              </button>
+            </div>
+          </div>
+        )}
 
         {panel === "undo" && snap.lastEvent && (
           <div role="group" aria-label="기록 취소 확인" className={s.dangerPanel}>
@@ -777,35 +978,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
           </div>
         )}
 
-        {panel === "remeasure" && (
-          <div role="group" aria-label="RM 다시 재기 확인" className={snap.eventCount > 0 ? s.dangerPanel : "u-box"}>
-            <p className="t-list-title">RM 다시 재기 — 새 사이클</p>
-            {snap.eventCount > 0 ? (
-              <p className="t-caption mt-1">
-                지금 사이클 {snap.cycleNo}(기록 {snap.eventCount}건)은 지우지 않고 보관하고, 새 RM으로 사이클을 새로 시작해요.{" "}
-                <span className="font-medium text-danger">지금 사이클로는 돌아갈 수 없어요.</span>
-              </p>
-            ) : (
-              <p className="t-caption mt-1">아직 기록이 없어서 이 사이클의 RM·시작일만 새로 고쳐 써요.</p>
-            )}
-            <div className="mt-3">
-              <WorkoutRmForm
-                mode="remeasure"
-                initialRm={snap.rm}
-                // 기록 0건이면 사실상 설정 고치기 — 지금 시작일 선택을 그대로 둔다. 기록이 있으면 재측정 기본값(내일).
-                defaultStart={snap.eventCount === 0 && snap.startDate !== tomorrow ? "today" : "tomorrow"}
-                today={today}
-                tomorrow={tomorrow}
-                disabled={locked}
-                // 기록 0건은 제자리 고치기(비파괴 — prod-guard 대상 아님)라 위험색을 쓰지 않는다
-                danger={snap.eventCount > 0}
-                submitLabel={snap.eventCount > 0 ? "새 사이클 시작" : "이대로 고치기"}
-                onSubmit={startCycle}
-                onCancel={() => setPanel(null)}
-              />
-            </div>
-          </div>
-        )}
+        {panel === "remeasure" && remeasureBlock(t.kind === "injury")}
       </section>
 
       {sessionOpen && match && t.kind === "workout" && (
@@ -863,7 +1036,7 @@ function HistorySection({ history }: { history: WorkoutHistoryRow[] }) {
  * 줄 순서·소요시간은 엔진 workoutLog가 정한다(화면은 옮기기만). 사이클이 바뀌는 자리에 작은 머리글("사이클 n")을 끼운다.
  * "끝낸 시각"은 기록 요청을 서버가 받은 순간(`at`) — 세션이면 마지막 ✓, 세션 없이 기록했으면 그 버튼을 누른 때다.
  */
-function WorkoutLogSection({ log }: { log: WorkoutLogRow[] }) {
+function WorkoutLogSection({ log }: { log: WorkoutJournalRow[] }) {
   if (log.length === 0) return null;
   return (
     <details className="u-card">
@@ -872,14 +1045,23 @@ function WorkoutLogSection({ log }: { log: WorkoutLogRow[] }) {
       </summary>
       <ul className={s.logList}>
         {log.flatMap((row, i) => {
-          const time = formatKstTime(row.event.at);
-          const measured = row.duration.source === "measured";
           const head =
             i === 0 || log[i - 1].cycleId !== row.cycleId ? (
-              <li key={`h-${row.cycleId}`} className={`t-meta-chip ${s.logCycle}`}>
+              <li key={`h-${row.cycleId}-${i}`} className={`t-meta-chip ${s.logCycle}`}>
                 사이클 {row.cycleNo}
               </li>
             ) : null;
+          if (row.type === "injury") {
+            // 부상 휴식 줄(§19-10) — 사건이 아니라 소요시간이 없다. 글자는 workout-shared injuryLogText 한 곳
+            const injuryItem = (
+              <li key={row.key} className={s.logRow}>
+                <span className="t-question-ko text-ink">{injuryLogText(row)}</span>
+              </li>
+            );
+            return head ? [head, injuryItem] : [injuryItem];
+          }
+          const time = formatKstTime(row.event.at);
+          const measured = row.duration.source === "measured";
           // 두 줄 — ① 날짜·끝낸 시각 | 소요시간·출처 ② 결과. 360px에서도 결과 글자가 폭 전체를 쓰게(세 칸 가로 배치는 결과가 세 줄로 접혔다)
           const item = (
             <li key={row.key} className={s.logRow}>

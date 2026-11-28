@@ -82,6 +82,7 @@ import {
   type StartWorkoutInput,
   type StartWorkoutResult,
   type UndoWorkoutInput,
+  type SetWorkoutInjuryInput,
   type WorkoutMutationResult,
   applyAttemptAnswer,
   applyAttemptFinish,
@@ -197,7 +198,7 @@ import {
 } from "./ai/toeic/guide-import";
 import { decodeToeicGuideFromFirestore, encodeToeicGuideForFirestore } from "./toeic-firestore-codec";
 // 아빠의 운동(§19-4) — 판정·정규화는 파일 백엔드(store.ts)와 **같은 순수 함수**라 두 백엔드가 안 갈린다(런타임 의존성 ./kst뿐).
-import { decideLog, decideStart, decideUndo, normalizeWorkoutCycle, type WorkoutCycleRecord } from "./workout";
+import { decideInjury, decideLog, decideStart, decideUndo, normalizeWorkoutCycle, type WorkoutCycleRecord } from "./workout";
 // 단어장 보강(V3) 저장이 받는 완성형 entry 타입 — store는 VocabEntry를 재수출하지 않는다.
 import type { VocabEnrichItem, VocabEntry } from "./ai/english/vocabbook-schemas";
 // 보강 결과를 트랜잭션 안의 현재 entries에 얹는 순수 함수 — file 백엔드와 같은 함수(2026-11-25 경합 정리).
@@ -1514,6 +1515,22 @@ export class FirestoreStore implements StudyStore {
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
       tx.update(ref, { rev: next.rev, events: next.events });
+      return { status: "ok", record: next };
+    });
+  }
+
+  async setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput): Promise<WorkoutMutationResult> {
+    // 부상 휴식 시작·끝(§19-10) — 가드 대상이 아니다(append·같은 날 자기 입력 정정). 읽기·판정·쓰기를 한 트랜잭션으로.
+    const ref = this.workoutCycles().doc(cycleId);
+    return getDb().runTransaction(async (tx): Promise<WorkoutMutationResult> => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return { status: "not_found" };
+      const current = toWorkoutCycle(snap.id, snap.data()!);
+      const r = decideInjury({ ...input, record: current });
+      if (r.status !== "ok") return { status: r.status, record: current };
+      const next = normalizeWorkoutCycle(r.next);
+      // 바뀌는 두 필드만 쓴다 — injuryRests는 normalize를 통과한 값(endDate·note는 null, undefined 없음).
+      tx.update(ref, { rev: next.rev, injuryRests: next.injuryRests });
       return { status: "ok", record: next };
     });
   }

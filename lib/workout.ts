@@ -1,5 +1,6 @@
 /**
- * lib/workout.ts — 아빠의 운동(러시안 파이터 풀업·푸시업 사다리) **순수 엔진** (SPEC §19-1~§19-4, 총 운동 소요시간 §19-8). AI·저장 없음.
+ * lib/workout.ts — 아빠의 운동(러시안 파이터 풀업·푸시업 사다리) **순수 엔진** (SPEC §19-1~§19-4, 총 운동 소요시간 §19-8,
+ * 부상 휴식 §19-10). AI·저장 없음.
  *
  * - 운동 타입의 **단일 정의처**다. lib/store.ts는 `import type`으로 가져와 재수출하고,
  *   lib/workout-contract.ts는 `export type` 재수출 + 요청·응답 shape만 둔다(§19-4).
@@ -126,6 +127,26 @@ export type WorkoutCycleStatus = "active" | "completed" | "abandoned";
 /** 닫힌 사이클의 상태 */
 export type ClosedCycleStatus = Exclude<WorkoutCycleStatus, "active">;
 
+/** 실측 소요시간과 같은 자리 — 부상 휴식 메모 상한(trim 후 글자 수, §19-10). 라우트 zod·정규화·판정이 같은 값을 본다 */
+export const INJURY_NOTE_MAX = 40;
+/** 복귀 패널이 "RM 다시 재기"를 "권장"으로 보이는 부상 휴식 일수(시작일 포함, §19-10) */
+export const INJURY_RETEST_RECOMMEND_DAYS = 7;
+
+/**
+ * 부상 휴식 한 구간(§19-10) — "의사가 처방한 휴식"처럼 계획된 휴식과 같게 센다. **사건이 아니다** — 재생·진행률·볼륨·실패 수를 바꾸지 않는다.
+ * 날짜는 서버가 찍는 KST 일자. 끝난 날(endDate)도 부상 휴식 날이다(그날 포함). 열려 있으면 endDate = null.
+ */
+export interface WorkoutInjuryRest {
+  /** KST YYYY-MM-DD — 시작한 날(서버가 찍는다) */
+  startDate: string;
+  /** KST — 복귀한 날(그날 포함), 열려 있으면 null */
+  endDate: string | null;
+  /** 선택, trim 후 1~INJURY_NOTE_MAX자(예 "왼쪽 어깨") — 빈 값은 null */
+  note: string | null;
+  /** ISO UTC */
+  startedAt: string;
+}
+
 /** Firestore 컬렉션 `workoutCycles` / db.json `workoutCycles` 한 건 (§19-4) */
 export interface WorkoutCycleRecord {
   id: string;
@@ -145,10 +166,20 @@ export interface WorkoutCycleRecord {
   rev: number;
   /** 시간순 append — 배열 끝이 undo 대상 */
   events: WorkoutEvent[];
+  /**
+   * 부상 휴식(§19-10) — 시작일 순, 날짜가 겹치지 않고, 열린 것(endDate null)은 마지막 하나만. 옛 문서엔 없다 → 정규화가 [].
+   * ⚠️ normalizeWorkoutCycle·recordOf에도 넣어 두었다 — 빠뜨리면 쓰기 직전 정규화가 조용히 지운다(durationSec과 같은 함정).
+   */
+  injuryRests: WorkoutInjuryRest[];
 }
 
-/** 상태 계산에 필요한 최소 형태(구조적 타입 — 레코드 전체가 아니어도 된다) */
-export type WorkoutCycleLike = Pick<WorkoutCycleRecord, "startDate" | "base" | "events">;
+/**
+ * 상태 계산에 필요한 최소 형태(구조적 타입 — 레코드 전체가 아니어도 된다).
+ * `injuryRests`는 읽기 함수에서만 선택 — 없으면 부상 휴식이 없는 것으로 본다(정규화된 레코드엔 항상 있다).
+ */
+export type WorkoutCycleLike = Pick<WorkoutCycleRecord, "startDate" | "base" | "events"> & {
+  injuryRests?: readonly WorkoutInjuryRest[];
+};
 
 export type DayKind = "workout" | "rest" | "cycle_rest" | "retest";
 
@@ -199,7 +230,21 @@ export type TodayStatus =
   | { kind: "rest"; day: number; cycleEnd: boolean; index: number; of: number; next: Upcoming; displayDay: number }
   | { kind: "recovery"; pendingDay: number; resumeTargetDay: number; next: Upcoming; displayDay: number }
   | { kind: "recorded_today"; outcome: RecordedOutcome; day: number; targetDay: number; tomorrow: Upcoming; displayDay: number }
-  | { kind: "retest"; displayDay: 27 };
+  | { kind: "retest"; displayDay: 27 }
+  /**
+   * 부상 휴식 중(§19-10) — 열린 부상 휴식이 있으면(시작일 ≤ 오늘) 다른 판정보다 **먼저** 나온다. 기록(완료·실패)을 받지 않는다.
+   * `days` = 시작일 포함 경과 일수(시작일 = 1). `resumeDay`·`resumeTargetDay`는 부상 휴식을 무시하고 계산한 "지금이 운동일이라면"의 값
+   * (재측정 대기면 27/27, 사건 없으면 1/1). `displayDay = resumeDay`.
+   */
+  | {
+      kind: "injury";
+      since: string;
+      days: number;
+      note: string | null;
+      resumeDay: number;
+      resumeTargetDay: number;
+      displayDay: number;
+    };
 
 /** 사건 재생 결과 (§19-2) */
 export interface ReplayState {
@@ -252,6 +297,10 @@ export interface CycleSnapshot {
   failCount: number;
   /** 내일부터 SNAPSHOT_UPCOMING_DAYS일(오늘이 운동일이면 오늘 성공을 가정) */
   upcoming: UpcomingEntry[];
+  /** 🩹 부상 휴식 시작 링크를 보일까 — canStartInjury(decideInjury start와 같은 정의, §19-10) */
+  canStartInjury: boolean;
+  /** 오늘 복귀(끝난 날 = 오늘)해서 오늘은 다시 시작할 수 없는가 — 링크 대신 안내 한 줄 */
+  injuryEndedToday: boolean;
 }
 
 /** 지난 사이클 한 줄 — RM 변화는 다음 사이클 rm에서 파생한다(별도 필드 없음, §19-3) */
@@ -281,6 +330,23 @@ export interface WorkoutLogRow {
   event: WorkoutEvent;
   duration: EventDuration;
 }
+
+/** 📒 운동 기록에 섞는 부상 휴식 한 줄(§19-10) — "🩹 부상 휴식 {start} ~ {end | 진행 중} · {n}일{ · note}" */
+export interface WorkoutInjuryLogRow {
+  /** 목록 key — `{cycleId}#injury#{배열 위치}` */
+  key: string;
+  cycleId: string;
+  cycleNo: number;
+  startDate: string;
+  /** 끝난 날(그날 포함) — 진행 중이면 null */
+  endDate: string | null;
+  /** 시작일 포함 일수 — 진행 중이면 오늘까지 */
+  days: number;
+  note: string | null;
+}
+
+/** 📒 운동 기록 한 줄 — 사건 또는 부상 휴식. 화면은 이 순서 그대로 그린다(엔진 workoutJournal) */
+export type WorkoutJournalRow = ({ type: "event" } & WorkoutLogRow) | ({ type: "injury" } & WorkoutInjuryLogRow);
 
 export interface DecideLogInput {
   expectedRev: number;
@@ -326,6 +392,27 @@ export type DecideStartResult =
       closedHadEvents: boolean;
     };
 
+/** 부상 휴식 판정 입력(§19-10) — 스토어가 원자 단위 안에서 읽은 record와 라우트가 한 번 정한 오늘·지금을 받는다 */
+export interface DecideInjuryInput {
+  record: WorkoutCycleRecord;
+  action: "start" | "end";
+  expectedRev: number;
+  /** start에만 의미 — trim 후 빈 값은 null, INJURY_NOTE_MAX자까지 */
+  note: string | null;
+  todayKst: string;
+  nowIso: string;
+}
+export type DecideInjuryResult =
+  | {
+      status: "ok";
+      next: WorkoutCycleRecord;
+      /** 시작했거나 끝낸 항목 — 같은 날 끝내기로 통째로 지웠으면 null */
+      injury: WorkoutInjuryRest | null;
+      /** 시작한 날 바로 복귀해 그 부상 휴식을 지웠는가(잘못 누름 정정) */
+      removed: boolean;
+    }
+  | { status: "conflict" | "stale_state" | "not_active" };
+
 // ===========================================================================
 // 내부 보조
 // ===========================================================================
@@ -352,6 +439,8 @@ function assertNonEmpty(value: unknown, label: string): asserts value is string 
 /** 레코드를 필드 목록 그대로 다시 짠다 — 여분 속성(스토어 메타)을 떨구고 키 순서를 고정한다(결정적 JSON) */
 function recordOf(c: WorkoutCycleRecord, patch: Partial<WorkoutCycleRecord> = {}): WorkoutCycleRecord {
   const m = { ...c, ...patch };
+  // 옛 모양 레코드(정규화 전)가 들어와도 undefined가 새지 않게 — 정규화가 []로 채우는 것과 같은 기본값
+  const injuryRests = Array.isArray(m.injuryRests) ? m.injuryRests : [];
   return {
     id: m.id,
     createdAt: m.createdAt,
@@ -363,6 +452,7 @@ function recordOf(c: WorkoutCycleRecord, patch: Partial<WorkoutCycleRecord> = {}
     endedAt: m.endedAt,
     rev: m.rev,
     events: m.events,
+    injuryRests,
   };
 }
 
@@ -749,6 +839,61 @@ export function workoutLog(cycles: readonly WorkoutCycleRecord[]): WorkoutLogRow
   return rows.map(({ index: _index, ...row }) => row);
 }
 
+/**
+ * 📒 운동 기록에 섞을 부상 휴식 줄(§19-10) — 모든 사이클의 부상 휴식을 **최신 먼저**(시작일 → cycleNo → 배열 위치 내림차순).
+ * 끝난 날이 없으면: 활성 사이클이면 진행 중(endDate null, 일수는 오늘까지), 닫힌 사이클이면 닫힌 날로 본다(keptDaysOfCycle과 같은 자름).
+ * 오늘이 형식 밖이면 진행 중 일수는 시작일 하루로 센다(읽기 함수 — 던지지 않는다).
+ */
+export function workoutInjuryLog(cycles: readonly WorkoutCycleRecord[], todayKst: string): WorkoutInjuryLogRow[] {
+  const rows: (WorkoutInjuryLogRow & { index: number })[] = [];
+  for (const c of cycles) {
+    const closedDay = closedDayOf(c);
+    (c.injuryRests ?? []).forEach((r, index) => {
+      if (!isDateString(r.startDate)) return;
+      const endDate = r.endDate ?? (c.status === "active" ? null : closedDay);
+      const until = endDate ?? (isDateString(todayKst) ? todayKst : r.startDate);
+      const span = diffDateStrings(r.startDate, until);
+      rows.push({
+        key: `${c.id}#injury#${index}`,
+        cycleId: c.id,
+        cycleNo: c.cycleNo,
+        startDate: r.startDate,
+        endDate,
+        days: Number.isFinite(span) ? Math.max(1, span + 1) : 1,
+        note: r.note,
+        index,
+      });
+    });
+  }
+  rows.sort((a, b) => desc(a.startDate, b.startDate) || desc(a.cycleNo, b.cycleNo) || desc(a.cycleId, b.cycleId) || desc(a.index, b.index));
+  return rows.map(({ index: _index, ...row }) => row);
+}
+
+/**
+ * 📒 운동 기록 전체(§19-8 + §19-10) — 사건 줄(workoutLog)과 부상 휴식 줄(workoutInjuryLog)을 **날짜 순(최신 먼저)**으로 섞는다.
+ * 사건 날짜 = event.date, 부상 휴식 날짜 = startDate. 같은 날이면 부상 휴식이 위(그날 기록 뒤에 시작했다 — 기록이 있는 날도 시작할 수 있다).
+ * 각 목록 안의 순서는 그대로 둔다(병합). 화면은 이 순서대로 그리기만 한다.
+ */
+export function workoutJournal(cycles: readonly WorkoutCycleRecord[], todayKst: string): WorkoutJournalRow[] {
+  const events = workoutLog(cycles);
+  const injuries = workoutInjuryLog(cycles, todayKst);
+  const out: WorkoutJournalRow[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < events.length || j < injuries.length) {
+    const e = events[i];
+    const r = injuries[j];
+    if (r && (!e || r.startDate >= e.event.date)) {
+      out.push({ type: "injury", ...r });
+      j++;
+    } else {
+      out.push({ type: "event", ...e });
+      i++;
+    }
+  }
+  return out;
+}
+
 // ===========================================================================
 // 오늘 상태 (§19-2) — "휴식은 달력이 채우고, 운동은 기록이 채운다"
 // ===========================================================================
@@ -818,6 +963,73 @@ function readToday(cycle: WorkoutCycleLike, todayKst: string): string {
   return events.length > 0 ? events[events.length - 1].date : cycle.startDate;
 }
 
+// ---------------------------------------------------------------------------
+// 부상 휴식 (§19-10) — 사건이 아니다. 재생·슬롯·운동일 규칙은 그대로 두고, "열린 부상 휴식이 오늘 걸려 있는가"만 먼저 본다.
+// ---------------------------------------------------------------------------
+
+/** date에 걸려 있는 **열린** 부상 휴식 — 마지막 항목이 열려 있고 시작일 ≤ date일 때만(시계 어긋남으로 미래 시작이면 없는 것). 던지지 않는다 */
+function openInjuryOn(cycle: WorkoutCycleLike, date: string): WorkoutInjuryRest | null {
+  const rests = cycle.injuryRests ?? [];
+  const last = rests[rests.length - 1];
+  if (!last || last.endDate !== null) return null;
+  return diffDateStrings(last.startDate, date) >= 0 ? last : null;
+}
+
+/** 열린 부상 휴식이 있는가(시작일과 무관) — 판정 함수용 */
+function openInjuryOf(cycle: Pick<WorkoutCycleRecord, "injuryRests">): WorkoutInjuryRest | null {
+  const rests = cycle.injuryRests ?? [];
+  const last = rests[rests.length - 1];
+  return last && last.endDate === null ? last : null;
+}
+
+/**
+ * "이어서 하기"면 돌아갈 슬롯 Day·목표 Day — 부상 휴식을 무시하고 계산한 "지금이 운동일이라면"의 값.
+ * resolveDay의 운동 분기(day = nextDay, targetDay = repeatOf ?? nextDay)와 같은 식이고, 재측정 대기면 27/27, 사건 없으면 1/1.
+ */
+function resumeOf(events: readonly WorkoutEvent[]): { day: number; targetDay: number } {
+  const usable = events.filter(isUsableEvent);
+  if (usable.length === 0) return { day: 1, targetDay: 1 };
+  const s = replay(usable);
+  if (s.nextDay >= RETEST_DAY) return { day: RETEST_DAY, targetDay: RETEST_DAY };
+  return { day: s.nextDay, targetDay: s.repeatOf ?? s.nextDay };
+}
+
+/**
+ * 열린 부상 휴식을 오늘로 닫는다(§19-10 `end` 규칙) — 시작일이 오늘(또는 시계 어긋남으로 그 뒤)이면 통째로 지운다
+ * (잘못 누름 정정 — 하루를 공짜로 얻지 않게). 열린 것이 없으면 그대로. decideInjury(end)와 decideStart(새 사이클)가 같이 쓴다.
+ */
+function closeOpenInjury(rests: readonly WorkoutInjuryRest[] | undefined, todayKst: string): WorkoutInjuryRest[] {
+  const list = [...(rests ?? [])];
+  const last = list[list.length - 1];
+  if (!last || last.endDate !== null) return list;
+  if (!(diffDateStrings(last.startDate, todayKst) > 0)) list.pop();
+  else list[list.length - 1] = { ...last, endDate: todayKst };
+  return list;
+}
+
+/**
+ * 지금 부상 휴식을 **시작할 수 있는가**(§19-10) — decideInjury(start)의 조건과 화면의 🩹 시작 링크가 같이 보는 단일 정의.
+ * 활성 사이클 · 열린 부상 휴식 없음 · 오늘 > 마지막 끝난 날(같은 날 복귀 → 그날은 이미 부상 휴식 날이라 다시 시작 불가).
+ * 같은 날 시작-끝으로 **지워진** 항목은 남지 않으므로 그날 다시 시작할 수 있다(잘못 누름 정정 = 시작하지 않은 것과 같다).
+ * 형식 밖 오늘이면 false(읽기 — 던지지 않는다).
+ */
+export function canStartInjury(cycle: Pick<WorkoutCycleRecord, "status"> & { injuryRests?: readonly WorkoutInjuryRest[] }, todayKst: string): boolean {
+  if (cycle.status !== "active") return false;
+  const rests = cycle.injuryRests ?? [];
+  const last = rests[rests.length - 1];
+  if (!last) return isDateString(todayKst);
+  if (last.endDate === null) return false;
+  return diffDateStrings(last.endDate, todayKst) > 0;
+}
+
+/** 부상 휴식 메모 — 문자열이 아니면 null, trim 후 빈 값 null, INJURY_NOTE_MAX자(코드 포인트)까지. 판정·정규화가 같이 쓴다 */
+export function normalizeInjuryNote(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const t = v.trim();
+  if (t.length === 0) return null;
+  return Array.from(t).slice(0, INJURY_NOTE_MAX).join("");
+}
+
 /** 가상의 성공 사건 — upcoming 시뮬레이션 전용(볼륨은 쓰지 않는다) */
 function virtualSuccess(date: string, day: number, targetDay: number): WorkoutEvent {
   const zeros = () => Array.from({ length: SETS_PER_EXERCISE }, () => 0);
@@ -835,6 +1047,8 @@ export function upcoming(cycle: WorkoutCycleLike, rawTodayKst: string, n: number
   if (!(n > 0)) return out;
   const todayKst = readToday(cycle, rawTodayKst);
   if (!isDateString(todayKst)) return out;
+  // 부상 휴식 중이면 복귀 날짜를 모른다 — 미리보기를 지어내지 않는다(§19-10)
+  if (openInjuryOn(cycle, todayKst)) return out;
   const events = [...cycle.events];
   const today = resolveDay(cycle.startDate, events, todayKst);
   if (today.kind === "workout") events.push(virtualSuccess(todayKst, today.day, today.targetDay));
@@ -879,6 +1093,20 @@ function tomorrowOf(cycle: WorkoutCycleLike, todayKst: string): Upcoming {
  */
 export function todayStatus(cycle: WorkoutCycleLike, rawTodayKst: string): TodayStatus {
   const todayKst = readToday(cycle, rawTodayKst);
+  // 부상 휴식(§19-10)은 다른 판정보다 먼저 — 사다리는 멈춘 자리에서 기다린다(재생·슬롯은 건드리지 않는다)
+  const injury = openInjuryOn(cycle, todayKst);
+  if (injury) {
+    const resume = resumeOf(cycle.events);
+    return {
+      kind: "injury",
+      since: injury.startDate,
+      days: Math.max(1, diffDateStrings(injury.startDate, todayKst) + 1),
+      note: injury.note,
+      resumeDay: resume.day,
+      resumeTargetDay: resume.targetDay,
+      displayDay: resume.day,
+    };
+  }
   const core = resolveDay(cycle.startDate, cycle.events, todayKst);
   switch (core.kind) {
     case "not_started":
@@ -933,7 +1161,8 @@ export function snapshot(cycle: WorkoutCycleRecord, todayKst: string): CycleSnap
   const s = replay(cycle.events);
   const today = todayStatus(cycle, todayKst);
   const done = new Set(s.completedDays);
-  const currentDay = today.kind === "not_started" ? null : today.displayDay;
+  // 시작 전·부상 휴식 중엔 ▶ 오늘 표시가 없다(§19-10 — 사다리가 멈췄다)
+  const currentDay = today.kind === "not_started" || today.kind === "injury" ? null : today.displayDay;
   const plan: CyclePlanRow[] = buildPlan(cycle.base).map((row) => ({
     ...row,
     completed: done.has(row.day),
@@ -958,6 +1187,8 @@ export function snapshot(cycle: WorkoutCycleRecord, todayKst: string): CycleSnap
     volume: s.volume,
     failCount: s.failCount,
     upcoming: upcoming(cycle, todayKst, SNAPSHOT_UPCOMING_DAYS),
+    canStartInjury: canStartInjury(cycle, todayKst),
+    injuryEndedToday: (cycle.injuryRests ?? []).at(-1)?.endDate === todayKst,
   };
 }
 
@@ -1021,8 +1252,8 @@ export function workoutHistory(cycles: readonly WorkoutCycleRecord[]): WorkoutHi
 // 휴식 슬롯은 사건 재생 규칙(replay·slotsAfter)이 정한 것 **그대로** 쓴다 — 스트릭이 휴식 규칙을 따로 구현하지 않는다.
 // ===========================================================================
 
-/** 그날이 "지킨 날"인 이유 — 사건(운동·실패) / 엔진이 정한 휴식 슬롯 / 재측정 끝냄 */
-type KeptReason = { kind: "event"; event: WorkoutEvent } | { kind: "slot"; slot: Slot } | { kind: "retest_done" };
+/** 그날이 "지킨 날"인 이유 — 사건(운동·실패) / 엔진이 정한 휴식 슬롯 / 재측정 끝냄 / 부상 휴식(§19-10) */
+type KeptReason = { kind: "event"; event: WorkoutEvent } | { kind: "slot"; slot: Slot } | { kind: "retest_done" } | { kind: "injury" };
 
 /** 닫힌 사이클이 닫힌 KST 일자 — 활성이거나 endedAt이 ISO가 아니면 null(자르지 않는다) */
 function closedDayOf(cycle: Pick<WorkoutCycleRecord, "status" | "endedAt">): string | null {
@@ -1039,7 +1270,9 @@ function closedDayOf(cycle: Pick<WorkoutCycleRecord, "status" | "endedAt">): str
  * - 재측정 끝낸 날: **사건이 있는** 사이클이 닫힌 endedAt KST 일자 — completed(Day 27)든 abandoned(도중 재측정)든.
  *   재측정 안내(retestHint)를 따라 운동일에 RM을 다시 잰 날이 "건너뛴 날"로 스트릭을 끊으면 안 된다(§17-7).
  *   사건 0개로 닫힌 사이클(레거시 다중 활성 정리)은 루틴 밖이라 세지 않는다.
- * 한 날에 이유가 겹치면 사건 > 재측정 끝냄 > 슬롯(라벨이 가장 구체적인 것을 보이게).
+ * - 부상 휴식(§19-10): 각 구간의 [startDate, min(endDate ?? 오늘, 사이클이 닫힌 날, 오늘)] — 끝난 날(복귀한 날)도 포함.
+ *   계획된 휴식과 같게 센다. 운동일을 건너뛴 날은 이 구간 밖이면 여전히 끊긴다.
+ * 한 날에 이유가 겹치면 사건 > 재측정 끝냄 > 부상 휴식 > 슬롯(라벨이 가장 구체적인 것을 보이게).
  */
 function keptDaysOfCycle(cycle: WorkoutCycleRecord, todayKst: string): Map<string, KeptReason> {
   const out = new Map<string, KeptReason>();
@@ -1063,6 +1296,16 @@ function keptDaysOfCycle(cycle: WorkoutCycleRecord, todayKst: string): Map<strin
   });
   if (events.length > 0 && closedDay !== null && closedDay <= todayKst && out.get(closedDay)?.kind !== "event") {
     out.set(closedDay, { kind: "retest_done" });
+  }
+  for (const r of cycle.injuryRests ?? []) {
+    if (!isDateString(r.startDate)) continue;
+    let end = r.endDate !== null && isDateString(r.endDate) && r.endDate < todayKst ? r.endDate : todayKst;
+    if (closedDay !== null && closedDay < end) end = closedDay;
+    // 하루씩 — 구간은 길어야 몇 주라 충분하다. 부상 휴식은 슬롯만 덮고 사건·재측정 끝냄은 덮지 않는다
+    for (let d = r.startDate, guard = 0; d <= end && guard < 4000; d = shiftDateString(d, 1), guard++) {
+      const cur = out.get(d);
+      if (!cur || cur.kind === "slot") out.set(d, { kind: "injury" });
+    }
   }
   return out;
 }
@@ -1093,12 +1336,15 @@ function keptReasonLabel(r: KeptReason): string {
       return r.slot.cycleEnd ? `마무리 휴식 ${r.slot.index}/${r.slot.of}` : "휴식";
     case "retest_done":
       return "재측정 ✓";
+    case "injury":
+      return "부상 휴식";
   }
 }
 
 /**
  * 헤드라인 운동 트랙의 짧은 라벨(§17-7) — 오늘이 지킨 날일 때만, 아니면 null.
- * 기록함 `Day 7 ✓` / 재부여 성공 `Day 5 목표 ✓` / 실패 `Day 7 ✗` / `휴식` / `회복 휴식` / `마무리 휴식 2/3` / `재측정 ✓`.
+ * 기록함 `Day 7 ✓` / 재부여 성공 `Day 5 목표 ✓` / 실패 `Day 7 ✗` / `휴식` / `회복 휴식` / `마무리 휴식 2/3` / `재측정 ✓` / `부상 휴식`(§19-10).
+ * ⚠️ 아빠 한 칸의 "운동 쉬는 날"(gymRest)은 lib/streak-server가 이 라벨의 "휴식" 글자로 가른다 — `부상 휴식`도 거기 든다.
  * 활성 사이클 기준이되, 오늘 사건·슬롯이 닫힌 사이클에만 있으면(오늘 재측정·도중 재측정) 그 사이클 기준 — 닫힌 것끼리는 최신 먼저.
  * workoutKeptDays와 같은 계산(keptDaysOfCycle)에서 나오므로 "라벨이 있다 ⇔ 오늘이 지킨 날"이다. 던지지 않는다.
  */
@@ -1106,11 +1352,25 @@ export function workoutStreakTodayLabel(cycles: readonly WorkoutCycleRecord[], t
   if (!isDateString(todayKst)) return null;
   const active = pickActiveWorkoutCycle(cycles);
   const ordered = [...(active ? [active] : []), ...cycles.filter((c) => c !== active).sort(compareNewest)];
+  // 우선순위는 **사이클을 가로질러** 이유 종류로 정한다(§19-10 사건 > 재측정 끝냄 > 부상 휴식 > 휴식 슬롯 — QA F1).
+  // 같은 종류끼리만 활성 → 최신 순. 예: 오늘 닫힌 사이클의 "재측정 ✓"가 새 사이클의 "부상 휴식"을 이긴다.
+  let best: KeptReason | null = null;
   for (const c of ordered) {
     const reason = keptDaysOfCycle(c, todayKst).get(todayKst);
-    if (reason) return keptReasonLabel(reason);
+    if (reason && (best === null || KEPT_REASON_RANK[reason.kind] < KEPT_REASON_RANK[best.kind])) best = reason;
   }
-  return null;
+  return best ? keptReasonLabel(best) : null;
+}
+
+/** 지킨 날 이유의 우선순위(작을수록 앞) — keptDaysOfCycle(한 사이클 안)과 workoutStreakTodayLabel(사이클 사이)이 같은 순서 */
+const KEPT_REASON_RANK: Record<KeptReason["kind"], number> = { event: 0, retest_done: 1, injury: 2, slot: 3 };
+
+/**
+ * 운동 트랙 오늘 라벨이 "쉬는 날"인가 — 휴식·회복 휴식·마무리 휴식·부상 휴식(§19-10). 아빠 한 칸 라벨의 "운동 쉬는 날"(gymRest,
+ * §25-5 `appaTodayLabel`)이 이것으로 가른다(lib/streak-server). 라벨 글자의 "휴식"이 기준 — 사건·재측정 라벨엔 없다.
+ */
+export function isWorkoutRestLabel(label: string | null | undefined): boolean {
+  return typeof label === "string" && label.includes("휴식");
 }
 
 // ===========================================================================
@@ -1132,6 +1392,8 @@ export function decideLog(cycle: WorkoutCycleRecord, input: DecideLogInput): Dec
 
   if (cycle.status !== "active") return { status: "not_active" };
   if (cycle.rev !== input.expectedRev) return { status: "conflict" };
+  // 부상 휴식 중엔 기록을 받지 않는다(§19-10) — 화면이 낡았다(다른 탭에서 시작함 등)
+  if (openInjuryOn(cycle, input.todayKst)) return { status: "stale_state" };
   const core = resolveDay(cycle.startDate, cycle.events, input.todayKst);
   if (core.kind !== "workout" || core.day !== input.day || core.targetDay !== input.targetDay) return { status: "stale_state" };
 
@@ -1189,12 +1451,21 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
   const activeId = active?.id ?? null;
   if (activeId !== input.expectedActiveCycleId) return { status: "conflict", activeCycleId: activeId };
 
-  const close = (c: WorkoutCycleRecord) => recordOf(c, { status: closingStatus(c), endedAt: input.nowIso, rev: c.rev + 1 });
+  // 닫을 때 열린 부상 휴식도 오늘로 닫는다(§19-10 — 시작일이 오늘이면 지운다). 사이클이 닫히면 복귀한 것이다.
+  const close = (c: WorkoutCycleRecord) =>
+    recordOf(c, { status: closingStatus(c), endedAt: input.nowIso, rev: c.rev + 1, injuryRests: closeOpenInjury(c.injuryRests, input.todayKst) });
   const others = allCycles.filter((c) => c.status === "active" && c.id !== activeId).sort(compareNewest);
   const closedOthers = others.map(close);
 
   if (active && active.events.length === 0) {
-    const record = recordOf(active, { rm, base, startDate: input.startDate, rev: active.rev + 1 });
+    // 제자리 교체는 같은 문서라 injuryRests를 유지하되, 열린 부상 휴식은 닫는다(§19-10 — RM을 다시 잰 것이 복귀다)
+    const record = recordOf(active, {
+      rm,
+      base,
+      startDate: input.startDate,
+      rev: active.rev + 1,
+      injuryRests: closeOpenInjury(active.injuryRests, input.todayKst),
+    });
     return {
       status: "ok",
       mode: "replaced",
@@ -1218,6 +1489,7 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
     endedAt: null,
     rev: 0,
     events: [],
+    injuryRests: [],
   };
   return {
     status: "ok",
@@ -1226,6 +1498,47 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
     writes: [...(closedActive ? [closedActive] : []), ...closedOthers, record],
     closed: active && closedActive ? { id: active.id, status: closingStatus(active) } : null,
     closedHadEvents: (active ? [active, ...others] : others).some((c) => c.events.length > 0),
+  };
+}
+
+/**
+ * 부상 휴식 시작·끝 판정(§19-10) — 스토어가 mutate/runTransaction 안에서 부른다. 성공하면 rev + 1.
+ * 순서: 닫힌 사이클 → not_active, rev 불일치 → conflict, 그다음 action별:
+ * - start: 열린 부상 휴식이 있거나 오늘 ≤ 마지막 끝난 날(같은 날 복귀 → 다시 시작 — 그날은 이미 부상 휴식 날)이면 stale_state.
+ *   아니면 `{ startDate: 오늘, endDate: null, note, startedAt: 지금 }` 추가. 사이클 상태(not_started·retest·rest·recovery·recorded_today)는 묻지 않는다.
+ * - end: 열린 부상 휴식이 없으면 stale_state. 시작일이 오늘이면 그 항목 제거(잘못 누름 정정), 아니면 endDate = 오늘.
+ * 사건·재생은 건드리지 않는다. 입력 형태(날짜·action)가 어긋나면 RangeError(라우트 zod가 보장 — 프로그래밍 오류).
+ */
+export function decideInjury(input: DecideInjuryInput): DecideInjuryResult {
+  assertDateString(input.todayKst, "todayKst");
+  assertNonEmpty(input.nowIso, "nowIso");
+  if (input.action !== "start" && input.action !== "end") throw new RangeError(`알 수 없는 부상 휴식 동작: ${String(input.action)}`);
+  const cycle = input.record;
+  if (cycle.status !== "active") return { status: "not_active" };
+  if (cycle.rev !== input.expectedRev) return { status: "conflict" };
+  const rests = cycle.injuryRests ?? [];
+
+  if (input.action === "start") {
+    // 열린 것이 있음 / 오늘 ≤ 마지막 끝난 날 → stale_state. 화면 링크와 같은 정의(canStartInjury)
+    if (!canStartInjury(cycle, input.todayKst)) return { status: "stale_state" };
+    const injury: WorkoutInjuryRest = {
+      startDate: input.todayKst,
+      endDate: null,
+      note: normalizeInjuryNote(input.note),
+      startedAt: input.nowIso,
+    };
+    return { status: "ok", next: recordOf(cycle, { rev: cycle.rev + 1, injuryRests: [...rests, injury] }), injury, removed: false };
+  }
+
+  const open = openInjuryOf(cycle);
+  if (!open) return { status: "stale_state" };
+  const injuryRests = closeOpenInjury(rests, input.todayKst);
+  const removed = injuryRests.length < rests.length;
+  return {
+    status: "ok",
+    next: recordOf(cycle, { rev: cycle.rev + 1, injuryRests }),
+    injury: removed ? null : injuryRests[injuryRests.length - 1],
+    removed,
   };
 }
 
@@ -1316,6 +1629,41 @@ function normalizeEvents(v: unknown, cycleId: string): WorkoutEvent[] {
   return out;
 }
 
+/**
+ * 부상 휴식 배열 정규화(§19-10) — 필드 없음 → [](옛 문서·옛 db.json). 깨진 항목은 버리고 console.warn:
+ * 시작일이 달력 밖 / 끝난 날이 달력 밖·시작일보다 앞 / 앞 항목과 겹침·순서 어긋남 / 열린 것이 마지막이 아님(그 열린 항목을 버린다).
+ * endDate·note는 undefined 대신 null(Firestore는 undefined를 거부한다), startedAt이 ISO가 아니면 epoch ISO.
+ */
+function normalizeInjuryRests(v: unknown, cycleId: string): WorkoutInjuryRest[] {
+  if (!Array.isArray(v)) return [];
+  const out: WorkoutInjuryRest[] = [];
+  const warn = (i: number, why: string) => console.warn(`[workout] 깨진 부상 휴식을 버린다 — 사이클 ${cycleId || "(id 없음)"} #${i}: ${why}`);
+  v.forEach((raw: unknown, i) => {
+    const o = isObj(raw) ? raw : {};
+    if (!isDateString(o.startDate)) return warn(i, `startDate ${JSON.stringify(o.startDate) ?? String(o.startDate)}가 달력에 없다`);
+    const startDate = o.startDate;
+    let endDate: string | null = null;
+    if (o.endDate !== null && o.endDate !== undefined) {
+      if (!isDateString(o.endDate) || o.endDate < startDate) return warn(i, `endDate ${JSON.stringify(o.endDate) ?? String(o.endDate)}가 달력 밖이거나 시작일보다 앞`);
+      endDate = o.endDate;
+    }
+    let prev = out[out.length - 1];
+    if (prev && prev.endDate === null) {
+      warn(i - 1, "열린 부상 휴식이 마지막이 아니다");
+      out.pop();
+      prev = out[out.length - 1];
+    }
+    if (prev && prev.endDate !== null && !(prev.endDate < startDate)) return warn(i, `앞 항목(~${prev.endDate})과 겹치거나 순서가 어긋남`);
+    out.push({
+      startDate,
+      endDate,
+      note: normalizeInjuryNote(o.note),
+      startedAt: isZonedIsoTimestamp(o.startedAt) ? o.startedAt : EPOCH_ISO,
+    });
+  });
+  return out;
+}
+
 function rmOr(v: unknown, fallback: number): number {
   if (isValidRm(v)) return v;
   if (typeof v === "number" && Number.isFinite(v)) return Math.min(RM_MAX, Math.max(RM_MIN, Math.trunc(v)));
@@ -1348,5 +1696,7 @@ export function normalizeWorkoutCycle(raw: unknown): WorkoutCycleRecord {
     endedAt: typeof d.endedAt === "string" ? d.endedAt : null,
     rev: Math.max(0, intOr(d.rev, 0)),
     events: normalizeEvents(d.events, id),
+    // ⚠️ 새 필드 — 빠뜨리면 두 스토어가 쓰기 직전에 태우는 이 정규화가 부상 휴식을 조용히 지운다(§19-10)
+    injuryRests: normalizeInjuryRests(d.injuryRests, id),
   };
 }

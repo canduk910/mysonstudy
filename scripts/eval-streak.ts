@@ -49,6 +49,7 @@ import { MOM_REVIEW_WEEKS, momStreakWeekKo } from "../lib/mom-plan";
 import { PERSON_HUB_HREF, personOfPath } from "../lib/person-area";
 import { EXAM_SCREEN_EXTRA_PATHS, EXAM_SCREEN_STREAK_H_CSS, isExamScreen, isExamScreenPath } from "../lib/exam-screen";
 import { isCountedJaSpeakingAttempt, jaSpeakingStreakLabel, jaSpeakingStreakSessions } from "../lib/ja-speaking-streak";
+import { decideInjury, isWorkoutRestLabel, makeBase, workoutKeptDays, workoutStreakTodayLabel, type WorkoutCycleRecord } from "../lib/workout";
 
 interface CheckResult {
   book: string;
@@ -1432,6 +1433,28 @@ const TODAY = "2026-09-21";
   {
     const p = appaPersonV2(T([], { "2026-10-11": 1 }), T([], { "2026-10-11": 1 /* 휴식 슬롯 */ }), "2026-10-11");
     add(B, "운동 쉬는 날(지킨 날) + 어학 한 판 → 켜짐", p.info.doneToday, JSON.stringify(p.info));
+  }
+  // 부상 휴식(§19-10) — 엔진이 접은 지킨 날(workoutKeptDays)에 든다 → 어학 한 판이면 아빠 켜짐 · 라벨 "어학 ✓ · 운동 쉬는 날"(streak-server와 같은 조립)
+  {
+    const rm = { pullup: 10, pushup: 18 };
+    const cycle: WorkoutCycleRecord = {
+      id: "w1", createdAt: "2026-10-01T03:00:00.000Z", cycleNo: 1, startDate: "2026-10-01", rm, base: makeBase(rm),
+      status: "active", endedAt: null, rev: 0, events: [], injuryRests: [],
+    };
+    const r = decideInjury({ record: cycle, action: "start", expectedRev: 0, note: "왼쪽 어깨", todayKst: "2026-10-11", nowIso: "2026-10-11T03:00:00.000Z" });
+    const cycles = r.status === "ok" ? [r.next] : [];
+    const today = "2026-10-12";
+    const gymDays = workoutKeptDays(cycles, today);
+    const gymRuns = new Map<string, number>();
+    addDays(gymRuns, gymDays);
+    const p = appaPersonV2(T([], { [today]: 1 }), { legacyDays: new Set(gymDays), runs: gymRuns }, today);
+    const label = appaTodayLabel({ lang: true, gym: p.info.doneToday, gymRest: isWorkoutRestLabel(workoutStreakTodayLabel(cycles, today)) });
+    add(
+      B,
+      "부상 휴식 날(10-11~ 열림) + 어학 한 판(10-12) → 아빠 켜짐 · 라벨 '어학 ✓ · 운동 쉬는 날'",
+      p.info.doneToday && gymDays.join() === "2026-10-11,2026-10-12" && label === "어학 ✓ · 운동 쉬는 날",
+      `${JSON.stringify(p.info)} ${label}`,
+    );
   }
   // 라벨
   {

@@ -68,15 +68,17 @@ import type { SceneTier } from "./scene/types";
 // ⚠️ 방향은 store → workout 한쪽뿐 — 엔진이 store를 import하면 node:fs·firebase-admin이 클라이언트·eval로 샌다.
 import type {
   ClosedCycleStatus,
+  DecideInjuryInput,
   DecideLogInput,
   DecideStartInput,
   DecideUndoInput,
   FailedAt,
   WorkoutCycleRecord,
   WorkoutEvent,
+  WorkoutInjuryRest,
   WorkoutRm,
 } from "./workout";
-import { decideLog, decideStart, decideUndo, normalizeWorkoutCycle } from "./workout";
+import { decideInjury, decideLog, decideStart, decideUndo, normalizeWorkoutCycle } from "./workout";
 // 아빠의 영어(토익스피킹, docs/harness/toeic.md §7) — 하위 타입의 단일 정의처는 lib/ai/toeic/schemas(**타입만** import).
 // 정규화는 두 백엔드 공유 단일 정의처(lib/toeic-normalize.ts), 포인트 병합은 순수 함수(lib/ai/toeic/points.ts)를 부른다
 // — 둘 다 openai를 끌고 오지 않는다(zod만). 시험 모드 유니온은 클라이언트 안전 순수 모듈 lib/toeic-quiz.ts가 정의처다.
@@ -238,7 +240,7 @@ export function parsePushLogId(id: string): { id: string; person: PushPerson; ki
 /** 오늘의 복습(SPEC §23) — 일정 레코드 타입의 단일 정의처는 순수 엔진 lib/review-schedule.ts(store → 엔진 한 방향) */
 export type { DecideReviewInput, DecideReviewResult, ReviewArea, ReviewScheduleRecord };
 
-export type { ClosedCycleStatus, FailedAt, WorkoutCycleRecord, WorkoutEvent, WorkoutRm };
+export type { ClosedCycleStatus, FailedAt, WorkoutCycleRecord, WorkoutEvent, WorkoutInjuryRest, WorkoutRm };
 
 // ---------------------------------------------------------------------------
 // 레코드 타입 (SPEC §5 데이터 모델)
@@ -1022,6 +1024,9 @@ export type LogWorkoutInput = DecideLogInput;
 /** 마지막 기록 취소 입력 — 사건 개수가 아니라 rev로 대조한다(ABA 방지, §19-4). */
 export type UndoWorkoutInput = DecideUndoInput;
 
+/** 부상 휴식 시작·끝 입력(§19-10) — record는 스토어가 원자 단위 안에서 읽어 채운다. `todayKst`·`nowIso`는 라우트가 한 번 계산. */
+export type SetWorkoutInjuryInput = Omit<DecideInjuryInput, "record">;
+
 /**
  * 시작 결과. `ok`면 `record`는 새로 만든(created) 또는 사건 0개라 제자리 교체한(replaced) 활성 사이클,
  * `closed`는 이번에 닫은 활성 사이클(없으면 null). `conflict`는 화면이 본 활성 id와 서버 활성 id가 다를 때(연타·두 탭).
@@ -1345,6 +1350,11 @@ export interface StudyStore {
   logWorkoutEvent(cycleId: string, input: LogWorkoutInput): Promise<WorkoutMutationResult>;
   /** 활성 사이클의 마지막 사건 제거, rev+1. **prod-guard**(Firestore에서만, 첫 줄 — `undoWorkoutEvent`). */
   undoWorkoutEvent(cycleId: string, input: UndoWorkoutInput): Promise<WorkoutMutationResult>;
+  /**
+   * 부상 휴식 시작·끝(§19-10) — 판정 `decideInjury`와 쓰기를 한 원자 단위로, 성공하면 rev+1. 결과는 기록·취소와 같은 모양.
+   * prod-guard 없음 — 같은 날 시작-끝(항목 제거)도 가족 기록을 잃는 것이 아니라 같은 날 자기 입력을 되돌리는 것이다.
+   */
+  setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput): Promise<WorkoutMutationResult>;
 
   // ---- 아빠의 영어(토익스피킹) — toeicSets·toeicQuizzes·toeicMocks·toeicImages·toeicAttempts (docs/harness/toeic.md §7) ----
   // 은우·일본어 컬렉션과 섞지 않는다. 삭제(세트·모의고사)는 Firestore에서 prod-guard, 딸린 문서 먼저·본 문서 마지막.
@@ -2863,6 +2873,19 @@ class JsonFileStore implements BookCardStore {
       const current = db.workoutCycles.find((c) => c.id === cycleId);
       if (!current) return { status: "not_found" };
       const r = decideUndo(current, input);
+      if (r.status !== "ok") return { status: r.status, record: current };
+      const next = normalizeWorkoutCycle(r.next);
+      upsertWorkoutCycle(db, next);
+      return { status: "ok", record: next };
+    });
+  }
+
+  async setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput): Promise<WorkoutMutationResult> {
+    // 판정과 쓰기를 한 mutate 안에서(§19-10) — 연타·두 탭이 같은 rev로 둘 다 통과하지 않게. prod-guard 없음(append·같은 날 정정).
+    return this.mutate((db): WorkoutMutationResult => {
+      const current = db.workoutCycles.find((c) => c.id === cycleId);
+      if (!current) return { status: "not_found" };
+      const r = decideInjury({ ...input, record: current });
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
       upsertWorkoutCycle(db, next);

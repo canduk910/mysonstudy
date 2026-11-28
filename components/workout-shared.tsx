@@ -8,7 +8,7 @@
  */
 
 import { formatKst, isZonedIsoTimestamp } from "@/lib/kst";
-import type { DurationTotal, EventDuration, SetPair, Upcoming, WorkoutEvent, WorkoutStep } from "@/lib/workout";
+import type { DurationTotal, EventDuration, SetPair, Upcoming, WorkoutEvent, WorkoutInjuryLogRow, WorkoutStep } from "@/lib/workout";
 import { RETEST_DAY, setTotals, SETS_PER_EXERCISE } from "@/lib/workout";
 import { exerciseKo, stepName } from "@/lib/workout-voice";
 
@@ -24,6 +24,19 @@ export const WORKOUT_CAUTIONS = [
   "반동 없는 엄격한 정자세",
   "세트 사이 최소 2분 휴식",
 ] as const;
+
+/** 부상 휴식 시작 확인 패널의 설명(§19-10) */
+export const INJURY_START_TEXT = "다친 곳이 나을 때까지 운동을 멈춰요. 쉬는 동안 💪는 쉬는 날로 이어져요. 사다리는 멈춘 자리에서 기다려요.";
+
+/** 부상 휴식 오늘 카드의 안전 안내(§19-10 — 항상 보임, 짧게) */
+export const INJURY_SAFETY_LINES = [
+  "아픈 동작은 하지 마세요 — 풀업·매달리기·푸시업 모두",
+  "팔을 들기 어렵거나 힘이 빠지거나, 밤에 아파 깨거나, 1~2주 지나도 그대로면 정형외과 진료를 받으세요",
+  "통증 없이 일상 동작이 되면 복귀하세요",
+] as const;
+
+/** 부상 휴식에서 RM을 다시 잴 때 측정 안내에 더하는 한 줄(§19-10) */
+export const INJURY_RETEST_NOTE = "아프지 않은 범위에서만 — 통증이 있으면 멈추고 그 전 횟수를 RM으로";
 
 const WEEKDAY_KO = ["일", "월", "화", "수", "목", "금", "토"];
 
@@ -79,6 +92,12 @@ export function tomorrowText(u: Upcoming): string {
     case "retest":
       return "내일은 RM 재측정";
   }
+}
+
+/** 📒 운동 기록의 부상 휴식 한 줄(§19-10) — `🩹 부상 휴식 11/20(금) ~ 11/28(토) · 9일 · 왼쪽 어깨` / 진행 중이면 `~ 진행 중` */
+export function injuryLogText(r: Pick<WorkoutInjuryLogRow, "startDate" | "endDate" | "days" | "note">): string {
+  const end = r.endDate === null ? "진행 중" : formatShortDate(r.endDate);
+  return `🩹 부상 휴식 ${formatShortDate(r.startDate)} ~ ${end} · ${r.days}일${r.note ? ` · ${r.note}` : ""}`;
 }
 
 /** 슈퍼세트 한 스텝 — `풀업 1세트 · 6회` */
