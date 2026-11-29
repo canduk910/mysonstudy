@@ -3,9 +3,12 @@
 /**
  * 운동 세션 모드(`▶ 운동 시작`) — 전면 오버레이 (SPEC §19-6).
  *
- * - 슈퍼세트 10스텝(풀업1 → 푸시업1 → 풀업2 …)은 엔진 `supersetSteps(target)`이 만든다(화면이 순서를 복제하지 않는다).
+ * - 슈퍼세트 10스텝(풀업1 → 푸시업1 → 풀업2 …)은 엔진 `sessionSteps(target, skip)`이 만든다(화면이 순서를 복제하지 않는다).
+ * - **한 운동만 쉬는 날(§19-11, `skip` = 쉬는 운동)**: 스텝은 성한 운동 5개, **세트마다 ✓ 뒤 휴식**(마지막 스텝은 타이머 없이 완료 기록) —
+ *   슈퍼세트가 아니므로. 휴식 규칙·순서·목록 순서는 엔진의 session 계열(restFollowsSessionStep·stepFollowsSessionRest·roundDisplayOrder의
+ *   skip)이 정한다. 세트 목록 행은 한 운동만, 실패는 성한 운동만, 진행 보존값에 skip을 더해 props와 다르면 버린다.
  * - **휴식은 세트(라운드) 사이에만** — 풀업+푸시업이 한 세트다(§19-1, 2026-09-25 사용자 정정). 풀업 ✓는 타이머 없이 곧바로
- *   같은 세트의 푸시업으로, 푸시업 ✓가 휴식을 시작한다. 이 규칙의 정의처는 엔진 `restFollowsStep`/`stepFollowsRest`(lib/workout.ts,
+ *   같은 세트의 푸시업으로, 푸시업 ✓가 휴식을 시작한다. 이 규칙의 정의처는 엔진 `restFollowsSessionStep`/`stepFollowsSessionRest`(lib/workout.ts,
  *   eval:workout이 잠근다) 하나다 — ✓ 처리·휴식 끝 안내 대상(`stepsAfterRest`)·복원 정규화·목록의 휴식 줄이 같이 본다.
  *   풀업 ✓ 직후 같은 자리에 푸시업 ✓가 뜨므로, 연타가 푸시업(마지막 세트면 하루 완료 기록)까지 넘기지 않게 짧게 막는다(`CHAIN_TAP_GUARD_MS`).
  *   푸시업 ✓ 직후에는 같은 자리에 휴식 무대의 2분/3분 줄이 뜨므로, 같은 가드 시간 안의 휴식 조작(2분/3분·+30초·건너뛰기)도 무시한다.
@@ -66,15 +69,17 @@ import { createLockscreenTimer, readLockscreenPref, writeLockscreenPref, type Lo
 import { nextRestAlertSeq, restAlertLabel, restAlertVisibilityAction, restNowPlayingText, type RestAlertRequest } from "@/lib/workout-rest-alert";
 import { prefetchSpeech, speakQueue, unlockSpeechPlayback } from "@/lib/speech";
 import {
-  restFollowsStep,
+  restFollowsSessionStep,
   roundDisplayOrder,
+  sessionStepCount,
+  sessionSteps,
   SETS_PER_EXERCISE,
-  stepFollowsRest,
-  supersetSteps,
+  stepFollowsSessionRest,
   type FailedAt,
   type SetPair,
   type Upcoming,
   type WorkoutEventKind,
+  type WorkoutExercise,
   type WorkoutStep,
 } from "@/lib/workout";
 import {
@@ -111,8 +116,6 @@ export const WORKOUT_SESSION_KEY = "workout-session:v1";
 /** 음성 안내 토글 — 기본 켬. 값 "off"일 때만 끈다 */
 const VOICE_KEY = "workout-voice:v1";
 
-const TOTAL_STEPS = SETS_PER_EXERCISE * 2; // 풀업·푸시업 교차 슈퍼세트(§19-1)
-const LAST_STEP = TOTAL_STEPS - 1;
 /**
  * 휴식 길이 선택지(2분/3분)는 lib/workout-voice의 WORKOUT_REST_PRESET_SEC — 미리 받기가 두 길이의 휴식 시작 안내를 함께 받는다(정의처 하나).
  * 첫 값(기본 2분)은 엔진 상수 DEFAULT_REST_SEC — 근사 소요시간(§19-8)의 "쉰 휴식 한 번"과 같은 정의처다.
@@ -149,17 +152,22 @@ const BURST: { e: string; dx: number; dy: number; delay: number }[] = [
   { e: "🔥", dx: 78, dy: 24, delay: 90 },
 ];
 
-/** 복원 조건 — 이 다섯 값이 전부 같아야 이어 붙인다 */
+/** 복원 조건 — 이 여섯 값이 전부 같아야 이어 붙인다 */
 export interface SessionMatch {
   cycleId: string;
   rev: number;
   day: number;
   targetDay: number;
   dateKst: string;
+  /**
+   * 쉬는 운동(§19-11 — 스냅샷 partialRest.scope, 보통이면 null). 범위를 바꾼 뒤 옛 진행이 이어 붙지 않게 대조한다.
+   * 이 필드가 생기기 전에 저장된 값(필드 없음)은 null(보통)로 본다.
+   */
+  skip: WorkoutExercise | null;
 }
 
 export interface SavedSession extends SessionMatch {
-  /** 다음에 할 스텝(0..9) */
+  /** 다음에 할 스텝(보통 0..9, 한 운동만 하는 날 0..4) */
   step: number;
   /** 휴식 종료 시각(epoch ms) — 쉬는 중이 아니면 null */
   restEndsAt: number | null;
@@ -171,7 +179,7 @@ export interface SavedSession extends SessionMatch {
 }
 
 /**
- * 저장된 진행을 읽는다 — 다섯 값이 전부 같을 때만 돌려주고, 다르면 **조용히 버린다**(삭제).
+ * 저장된 진행을 읽는다 — 여섯 값이 전부 같을 때만 돌려주고, 다르면 **조용히 버린다**(삭제).
  * 이벤트 핸들러·effect에서만 부른다(렌더 중 금지 — hydration).
  */
 export function readSavedSession(m: SessionMatch): SavedSession | null {
@@ -185,16 +193,18 @@ export function readSavedSession(m: SessionMatch): SavedSession | null {
       v.rev === m.rev &&
       v.day === m.day &&
       v.targetDay === m.targetDay &&
-      v.dateKst === m.dateKst;
+      v.dateKst === m.dateKst &&
+      (v.skip ?? null) === m.skip;
     if (!same) {
       window.localStorage.removeItem(WORKOUT_SESSION_KEY);
       return null;
     }
-    const step = typeof v.step === "number" && Number.isInteger(v.step) && v.step >= 0 && v.step <= LAST_STEP ? v.step : 0;
+    const lastStep = sessionStepCount(m.skip) - 1;
+    const step = typeof v.step === "number" && Number.isInteger(v.step) && v.step >= 0 && v.step <= lastStep ? v.step : 0;
     // 휴식은 세트 사이에만 있다 — 휴식 뒤 스텝이 아닌데 쉬는 중이던 값(스텝마다 쉬던 옛 버전의 "푸시업 앞 휴식")은
     // 휴식만 버리고 그 스텝부터 잇는다. 쉬는 중이면 다음 스텝은 언제나 세트의 풀업이라는 불변식을 지킨다(미리보기·음성 안내).
     const restEndsAt =
-      typeof v.restEndsAt === "number" && Number.isFinite(v.restEndsAt) && stepFollowsRest(step) ? v.restEndsAt : null;
+      typeof v.restEndsAt === "number" && Number.isFinite(v.restEndsAt) && stepFollowsSessionRest(step, m.skip) ? v.restEndsAt : null;
     const startedAt = typeof v.startedAt === "number" && Number.isFinite(v.startedAt) && v.startedAt > 0 ? v.startedAt : null;
     return { ...m, step, restEndsAt, startedAt };
   } catch {
@@ -451,14 +461,16 @@ export default function WorkoutSession({
   /** 기록 요청이 끝났다(ok 또는 409·404) — 부모가 세션을 닫고 새로고침한다 */
   onResult: (r: SessionResult) => void;
 }) {
-  const { cycleId, rev, day, targetDay, dateKst } = match;
+  const { cycleId, rev, day, targetDay, dateKst, skip } = match;
   /** 음성 안내 계획의 입력(§19-6) — 서버 스냅샷 값뿐이라 새로고침 전까지 같다 */
   const voiceCtx: WorkoutVoiceContext = useMemo(
-    () => ({ day, targetDay, isRepeat, target, tomorrow }),
-    [day, targetDay, isRepeat, target, tomorrow],
+    () => ({ day, targetDay, isRepeat, target, tomorrow, skip }),
+    [day, targetDay, isRepeat, target, tomorrow, skip],
   );
   // target은 서버 스냅샷의 값이라 새로고침 전까지 참조가 같다 — 틱마다 다시 만들지 않는다
-  const steps: WorkoutStep[] = useMemo(() => supersetSteps(target), [target]);
+  const steps: WorkoutStep[] = useMemo(() => sessionSteps(target, skip), [target, skip]);
+  /** 마지막 스텝 — 보통 9, 한 운동만 하는 날 4(§19-11) */
+  const lastStep = steps.length - 1;
   /** 세트(라운드) 묶음 — 한 세트 = 같은 setIndex의 풀업 + 푸시업(엔진 순서 그대로). 목록이 이 단위로 보인다 */
   const rounds: WorkoutStep[][] = useMemo(
     () => Array.from({ length: SETS_PER_EXERCISE }, (_, r) => steps.filter((st) => st.setIndex === r)),
@@ -552,7 +564,7 @@ export default function WorkoutSession({
     const lock = readLockscreenPref();
     lockOnRef.current = lock;
     setLockOn(lock);
-    const saved = readSavedSession({ cycleId, rev, day, targetDay, dateKst });
+    const saved = readSavedSession({ cycleId, rev, day, targetDay, dateKst, skip });
     // 소요시간 시작점(§19-8): 이어서 하기면 처음 연 시각을 그대로(옛 저장값이라 없으면 null — 잴 수 없다), 새 세션이면 지금.
     const opened = Date.now();
     const start = saved ? saved.startedAt : opened;
@@ -575,15 +587,15 @@ export default function WorkoutSession({
       setNow(t);
     }
     setHydrated(true);
-  }, [cycleId, rev, day, targetDay, dateKst]);
+  }, [cycleId, rev, day, targetDay, dateKst, skip]);
 
   // 진행 저장 — 복원을 마친 뒤부터. **0스텝·휴식 없음이어도 저장한다**(§19-8): 첫 ✓ 전에 새로고침하거나 닫았다가 다시 열어도
   // 처음 연 시각(startedAt)이 유지돼야 소요시간이 첫 시작부터 잰 값이 된다. 그래서 세션을 한 번 열면 오늘 카드 버튼이
   // "이어서 하기 · 풀업 1세트부터"가 된다(시계가 이미 돌고 있다는 뜻과 같다). 기록 성공·409·오늘이 운동일이 아니면 지운다.
   useEffect(() => {
     if (!hydrated || finishedRef.current) return;
-    writeSavedSession({ cycleId, rev, day, targetDay, dateKst, step, restEndsAt, startedAt });
-  }, [hydrated, step, restEndsAt, startedAt, cycleId, rev, day, targetDay, dateKst]);
+    writeSavedSession({ cycleId, rev, day, targetDay, dateKst, skip, step, restEndsAt, startedAt });
+  }, [hydrated, step, restEndsAt, startedAt, cycleId, rev, day, targetDay, dateKst, skip]);
 
   // 머리 경과 시계 — 1초 틱(§19-8). 시작 시각을 모르면(옛 저장값) 돌리지 않는다. 기록 요청을 보낸 뒤엔 endAt에서 멈춰 보인다.
   useEffect(() => {
@@ -844,8 +856,8 @@ export default function WorkoutSession({
     const durationSec = measuredDurationSec();
     const body: WorkoutLogRequest =
       kind === "fail" && failed
-        ? { cycleId, expectedRev: rev, kind: "fail", day, targetDay, failed, durationSec }
-        : { cycleId, expectedRev: rev, kind: "complete", day, targetDay, failed: null, durationSec };
+        ? { cycleId, expectedRev: rev, kind: "fail", day, targetDay, failed, durationSec, skip }
+        : { cycleId, expectedRev: rev, kind: "complete", day, targetDay, failed: null, durationSec, skip };
     try {
       const { status, data } = await postWorkout<WorkoutLogResponse>("/api/workout/log", body);
       if (data?.ok) {
@@ -883,7 +895,7 @@ export default function WorkoutSession({
     celebrateTimerRef.current = null;
     if (hold) flipFromRef.current = measureFlip(listRef.current);
     setCelebration(null);
-    if (hold) setPopStep((p) => (p !== null && Math.floor(p / 2) === round ? null : p));
+    if (hold) setPopStep((p) => (p !== null && steps[p]?.setIndex === round ? null : p));
   }
 
   /**
@@ -914,7 +926,7 @@ export default function WorkoutSession({
     // 오디오 잠금 해제는 휴식을 시작하지 않는 풀업 ✓에서도 한다 — 탭 안에서만 풀리므로 매 ✓마다(무해·멱등)
     ensureWorkoutAudio();
     if (voiceOnRef.current) unlockSpeechPlayback();
-    if (step >= LAST_STEP) {
+    if (step >= lastStep) {
       // 마지막 스텝 — 타이머 없이 곧바로 완료 기록. 오늘 완료 안내(총합·소요시간·내일)는 이 탭 안에서, **첫 전송 때 한 번**만
       // (네트워크 오류 뒤 다시 눌러도 되풀이하지 않는다 — 끝 시각이 이미 고정돼 있으면 재전송이다). 소요시간은 기록과 같은 값.
       const firstSend = endAtRef.current === null;
@@ -926,17 +938,18 @@ export default function WorkoutSession({
     // 휴식을 시작하는 ✓면 잠금화면 타이머(§19-9 B, 켜 둔 경우)를 **음성 안내보다 먼저** 튼다 — 한 번에 하나만 재생되는 기기라도
     // 밀려나는 쪽이 무음이게(안내가 끝나면 announce의 onEnd가 다시 튼다).
     const t = Date.now();
-    if (restFollowsStep(step)) startLockTimer(step + 1, t, t + restMs);
+    if (restFollowsSessionStep(step, skip)) startLockTimer(step + 1, t, t + restMs);
     // ✓ 안내(§19-6) — 격려(+ 절반) + 다음 세트 시작(풀업 ✓) 또는 휴식 시작(푸시업 ✓). 탭 안에서 동기로.
     announce(workoutVoiceLines(voiceCtx, { kind: "step_done", step, restSec: restMs / 1000 }));
-    if (!restFollowsStep(step)) {
+    if (!restFollowsSessionStep(step, skip)) {
       // 풀업 — 쉬지 않고 곧바로 같은 세트의 푸시업(§19-1 슈퍼세트). 휴식·비프 예약 없음. 그 칸 체크만 튄다(재배치 없음).
+      // (한 운동만 하는 날은 마지막 스텝 말고는 전부 휴식이 따라와 여기 오지 않는다 — §19-11)
       chainedAtRef.current = Date.now();
       setPopStep(step);
       setStep(step + 1);
       return;
     }
-    // 푸시업 — 세트(라운드) 끝. 휴식 타이머 시작 + 종료 시각에 비프 예약(여기까지가 진행 — 축하는 그 뒤의 표시일 뿐)
+    // 푸시업(한 운동만 하는 날은 그 세트) — 세트(라운드) 끝. 휴식 타이머 시작 + 종료 시각에 비프 예약(여기까지가 진행 — 축하는 그 뒤의 표시일 뿐)
     const endsAt = t + restMs;
     restStartedAtRef.current = t;
     restStartRef.current = t; // 잠금화면 진행 막대의 0 — 토글이 꺼져 있어도 둔다(휴식 도중 켜면 실제 경과로, QA 1 P3-E)
@@ -945,7 +958,7 @@ export default function WorkoutSession({
     setRestEndsAt(endsAt);
     setPopStep(step);
     setStep(step + 1);
-    celebrateRound(steps[step]?.setIndex ?? Math.floor(step / 2));
+    celebrateRound(steps[step]?.setIndex ?? (skip === null ? Math.floor(step / 2) : step));
   }
 
   function pickRest(ms: number) {
@@ -1056,7 +1069,7 @@ export default function WorkoutSession({
   const resting = restEndsAt !== null;
   const remaining = resting ? restEndsAt - now : 0;
   const held = celebration?.hold ? celebration.round : null;
-  const { order, doneFrom } = roundDisplayOrder(step, held);
+  const { order, doneFrom } = roundDisplayOrder(step, held, skip);
   const busy = sending !== null;
   /** 지금(쉬는 중이면 쉬고 나서) 할 스텝이 풀업이면 같은 세트의 푸시업 — 휴식 미리보기가 세트 전체를 보인다 */
   const partner =
@@ -1065,9 +1078,9 @@ export default function WorkoutSession({
   const doneLabel =
     sending === "complete"
       ? "기록하는 중…"
-      : step >= LAST_STEP
+      : step >= lastStep
         ? "✓ 완료 — 오늘 끝!"
-        : restFollowsStep(step)
+        : restFollowsSessionStep(step, skip)
           ? "✓ 완료 → 휴식"
           : `✓ 완료 → 바로 ${steps[step + 1] ? exerciseKo(steps[step + 1].exercise) : "다음"}`;
 
@@ -1087,6 +1100,7 @@ export default function WorkoutSession({
             </p>
             <h2 className="t-section-title mt-0.5">
               Day {day} 운동{isRepeat && <span className="t-meta-chip ml-2 align-middle">Day {targetDay} 목표로 복귀</span>}
+              {skip && <span className="t-meta-chip ml-2 align-middle">🩹 {exerciseKo(skip)} 쉼</span>}
             </h2>
           </div>
           <button type="button" className="u-navbtn flex-none" onClick={onClose} disabled={busy}>
@@ -1135,7 +1149,7 @@ export default function WorkoutSession({
             {/* 캡션 자리 — 축하 중엔 같은 자리에 "🎉 n세트 완료!"(목록이 첫 화면 밖인 작은 폰에서도 보이게, 자리 높이를 미리 잡아 튀지 않는다).
                 캡션 글자는 스크린리더용으로 남기고, 축하 문구는 aria-hidden(알림은 숨은 role="status" 한 곳) */}
             <p className={s.restCaption}>
-              <span className={cx("t-caption", celebration && "sr-only")}>휴식{partner && cur ? ` · ${cur.setIndex}세트 끝` : ""}</span>
+              <span className={cx("t-caption", celebration && "sr-only")}>휴식{(partner || skip) && cur ? ` · ${cur.setIndex}세트 끝` : ""}</span>
               {celebration && (
                 <span key={celebration.round} className={s.stageCheer} aria-hidden>
                   🎉 {celebration.round + 1}세트 완료!
@@ -1183,7 +1197,7 @@ export default function WorkoutSession({
         ) : cur ? (
           <section className={s.stage} aria-label="지금 할 세트">
             <p className="t-caption">
-              {cur.setIndex + 1} / {SETS_PER_EXERCISE} 세트{cur.exercise === "pushup" ? " · 쉬지 않고 이어서" : ""}
+              {cur.setIndex + 1} / {SETS_PER_EXERCISE} 세트{skip === null && cur.exercise === "pushup" ? " · 쉬지 않고 이어서" : ""}
             </p>
             <p className="t-section-title mt-1">{stepName(cur)}</p>
             <p className={s.reps}>
@@ -1225,7 +1239,7 @@ export default function WorkoutSession({
           <p className="t-caption">켜면 휴식 중 잠금화면·다이나믹 아일랜드에 남은 시간을 띄워요. 듣던 음악은 멈춰요.</p>
         </div>
 
-        {/* 세트(라운드) 목록 — 한 세트 = 풀업 + 푸시업, 휴식은 세트 사이에만(엔진 stepFollowsRest로 휴식 줄을 그린다).
+        {/* 세트(라운드) 목록 — 한 세트 = 풀업 + 푸시업, 휴식은 세트 사이에만(엔진 stepFollowsSessionRest로 휴식 줄을 그린다 — 한 운동만 하는 날은 행이 한 운동).
             순서는 현재 스텝에서 파생: 지금 할 세트 맨 위 → 남은 세트 → 완료 세트 맨 아래(roundDisplayOrder).
             완료 ✓(accent)·현재 ▶(accent-soft)·남은 것(ink) / 지금 세트는 테두리 accent, 쉬는 중이면 그 휴식 줄이 accent */}
         <p className="sr-only" role="status" aria-live="polite">
@@ -1234,7 +1248,7 @@ export default function WorkoutSession({
         <ol
           ref={listRef}
           className={s.rounds}
-          aria-label={`오늘의 ${SETS_PER_EXERCISE}세트 — 지금 할 세트가 맨 위, 끝낸 세트는 맨 아래. 한 세트는 풀업과 푸시업`}
+          aria-label={`오늘의 ${SETS_PER_EXERCISE}세트 — 지금 할 세트가 맨 위, 끝낸 세트는 맨 아래. ${skip === null ? "한 세트는 풀업과 푸시업" : `${exerciseKo(skip)}은 쉬는 중`}`}
         >
           {/* 한 줄로 편 배열(flatMap) — 행이 key로 옮겨 다녀야 DOM이 재사용되고 FLIP이 같은 요소를 움직인다 */}
           {order.flatMap((r, i) => {
@@ -1244,8 +1258,8 @@ export default function WorkoutSession({
             if (!pair || !first || !last) return [];
             const roundState = last.step < step ? "done" : first.step <= step && !resting ? "current" : "todo";
             const isHeld = held === r;
-            // 이 세트 앞의 휴식 — 규칙은 엔진 stepFollowsRest 하나. 지나간 휴식은 그리지 않는다(지금 쉬는 중 · 앞으로 쉴 것만)
-            const restState = !stepFollowsRest(first.step)
+            // 이 세트 앞의 휴식 — 규칙은 엔진 stepFollowsSessionRest 하나. 지나간 휴식은 그리지 않는다(지금 쉬는 중 · 앞으로 쉴 것만)
+            const restState = !stepFollowsSessionRest(first.step, skip)
               ? null
               : resting && step === first.step
                 ? "current"

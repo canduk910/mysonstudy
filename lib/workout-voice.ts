@@ -18,13 +18,15 @@
  */
 
 import {
+  activeTarget,
   DEFAULT_REST_SEC,
   isValidDurationSec,
-  restFollowsStep,
+  otherExercise,
+  restFollowsSessionStep,
+  sessionSteps,
   setTotals,
   SETS_PER_EXERCISE,
-  stepsAfterRest,
-  supersetSteps,
+  stepsAfterSessionRest,
   type SetPair,
   type Upcoming,
   type WorkoutExercise,
@@ -38,9 +40,10 @@ import {
 /** 음성 안내 언어 — 한국어(발음 관문의 기본 엔진은 클라우드, 키가 없거나 실패하면 기기 음성 — §16-2) */
 export const WORKOUT_VOICE_LANG = "ko-KR";
 
-/** 슈퍼세트 스텝 수(풀업 5 + 푸시업 5)와 마지막 스텝 — 엔진 supersetSteps와 같은 규칙 */
-const TOTAL_STEPS = SETS_PER_EXERCISE * 2;
-const LAST_STEP = TOTAL_STEPS - 1;
+/**
+ * 세트 번호의 마지막 칸. 스텝 수는 그날 세션 모드가 정한다 — 보통 슈퍼세트 10스텝, 한 운동만 쉬는 날(§19-11) 성한 운동 5스텝
+ * (엔진 sessionSteps가 정의처 — 여기서 숫자를 다시 적지 않는다).
+ */
 const LAST_SET_INDEX = SETS_PER_EXERCISE - 1;
 
 /**
@@ -52,7 +55,7 @@ export const WORKOUT_REST_PRESET_SEC: readonly number[] = [DEFAULT_REST_SEC, 180
 /** 세트를 끝낼 때 돌려 쓰는 격려 — `(day + step) % 길이`(결정적) */
 export const WORKOUT_ENCOURAGEMENTS: readonly string[] = ["좋아요!", "잘했어요!", "훌륭해요!", "멋져요!", "깔끔해요!"];
 
-/** 진행 상황 — 10세트 중 5세트째를 끝낸 순간 */
+/** 진행 상황 — 10세트 중 5세트째를 끝낸 순간(한 운동만 하는 날은 5세트 중 3세트째, §19-11) */
 export const VOICE_HALF = "절반 끝났어요.";
 /** 진행 상황 — 5세트(마지막 라운드)가 시작되는 순간(5세트 풀업) */
 export const VOICE_LAST_ROUND = "마지막 라운드예요.";
@@ -97,6 +100,11 @@ export interface WorkoutVoiceContext {
   target: SetPair;
   /** 오늘 성공을 가정한 내일(엔진 `snapshot().upcoming[0]`, KST 내일일 때만) — 모르면 null(그 조각을 뺀다 — 스펙 밖 종류도, tomorrowLine) */
   tomorrow: Upcoming | null;
+  /**
+   * 쉬는 운동(§19-11, 스냅샷 partialRest.scope) — null·생략이면 보통(슈퍼세트). 있으면 성한 운동 5스텝·세트마다 휴식,
+   * 쉬는 운동은 말하지 않는다.
+   */
+  skip?: WorkoutExercise | null;
 }
 
 /** 음성 안내 사건 — 카운트다운은 시각이 붙어 따로(`restCuePlan`) */
@@ -169,15 +177,19 @@ export function encouragement(day: number, step: number): string {
   return WORKOUT_ENCOURAGEMENTS[Number.isFinite(i) ? i : 0];
 }
 
-/** 세트 시작 뒤에 붙는 진행 조각 — 5세트 풀업이면 "마지막 라운드", 5세트 푸시업이면 "마지막 세트"(한 스텝에 둘을 겹치지 않는다) */
-function setStartSuffix(st: WorkoutStep): string[] {
+/**
+ * 세트 시작 뒤에 붙는 진행 조각 — 5세트 풀업이면 "마지막 라운드", 5세트 푸시업이면 "마지막 세트"(한 스텝에 둘을 겹치지 않는다).
+ * 한 운동만 하는 날(§19-11)은 5세트 시작에서 "마지막 세트"만 — 세트 = 라운드라 "마지막 라운드"는 겹쳐서 내지 않는다.
+ */
+function setStartSuffix(st: WorkoutStep, skip: WorkoutExercise | null = null): string[] {
   if (st.setIndex !== LAST_SET_INDEX) return [];
+  if (skip !== null) return [VOICE_LAST_SET];
   return st.exercise === "pullup" ? [VOICE_LAST_ROUND] : [VOICE_LAST_SET];
 }
 
 /** 세트 시작 — `푸시업 1세트, 9회.` (+ 마지막 라운드·마지막 세트) */
-export function setStartLines(st: WorkoutStep): string[] {
-  return [`${stepName(st)}, ${st.reps}회.`, ...setStartSuffix(st)];
+export function setStartLines(st: WorkoutStep, skip: WorkoutExercise | null = null): string[] {
+  return [`${stepName(st)}, ${st.reps}회.`, ...setStartSuffix(st, skip)];
 }
 
 /** 휴식 끝 문구 — `다음, 풀업 2세트 7회`(옛 형식 그대로 — 영속 캐시에 있는 오디오를 다시 쓴다) */
@@ -185,15 +197,22 @@ export function restEndPhrase(st: WorkoutStep): string {
   return `다음, ${stepName(st)} ${st.reps}회`;
 }
 
-/** 휴식 끝(타이머)·건너뛰기 — 옛 문구 + 마지막 라운드 */
-export function restEndLines(st: WorkoutStep): string[] {
-  return [restEndPhrase(st), ...setStartSuffix(st)];
+/** 휴식 끝(타이머)·건너뛰기 — 옛 문구 + 마지막 라운드(한 운동만 하는 날은 마지막 세트) */
+export function restEndLines(st: WorkoutStep, skip: WorkoutExercise | null = null): string[] {
+  return [restEndPhrase(st), ...setStartSuffix(st, skip)];
 }
 
-/** 그날 요약 — `Day 1, 풀업 5세트 총 20회, 푸시업 5세트 총 35회.` (재부여면 `Day 7, Day 5 목표로 한 번. 풀업 …`) */
+/**
+ * 그날 요약 — `Day 1, 풀업 5세트 총 20회, 푸시업 5세트 총 35회.` (재부여면 `Day 7, Day 5 목표로 한 번. 풀업 …`).
+ * 한 운동만 하는 날(§19-11)은 성한 운동만 — `Day 7, 푸시업 5세트 총 40회.`(쉬는 운동은 말하지 않는다).
+ */
 export function summaryLine(ctx: WorkoutVoiceContext): string {
   const t = setTotals(ctx.target);
-  const sets = `풀업 ${SETS_PER_EXERCISE}세트 총 ${t.pullup}회, 푸시업 ${SETS_PER_EXERCISE}세트 총 ${t.pushup}회.`;
+  const skip = ctx.skip ?? null;
+  const sets =
+    skip === null
+      ? `풀업 ${SETS_PER_EXERCISE}세트 총 ${t.pullup}회, 푸시업 ${SETS_PER_EXERCISE}세트 총 ${t.pushup}회.`
+      : `${exerciseKo(otherExercise(skip))} ${SETS_PER_EXERCISE}세트 총 ${t[otherExercise(skip)]}회.`;
   return ctx.isRepeat ? `Day ${ctx.day}, Day ${ctx.targetDay} 목표로 한 번. ${sets}` : `Day ${ctx.day}, ${sets}`;
 }
 
@@ -229,30 +248,33 @@ export function sessionOpenEvent(saved: { step: number; resting: boolean } | nul
  * (오늘 완료는 session_done이 대신한다). 던지지 않는다.
  */
 export function workoutVoiceLines(ctx: WorkoutVoiceContext, ev: WorkoutVoiceEvent): string[] {
-  const steps = supersetSteps(ctx.target);
+  const skip = ctx.skip ?? null;
+  const steps = sessionSteps(ctx.target, skip);
+  const total = steps.length;
   switch (ev.kind) {
     case "session_start":
-      return [summaryLine(ctx), ...setStartLines(steps[0])];
+      return [summaryLine(ctx), ...setStartLines(steps[0], skip)];
     case "session_resume": {
       if (ev.resting) return [VOICE_RESUME, VOICE_RESTING];
       const st = steps[ev.step];
-      return st ? [VOICE_RESUME, ...setStartLines(st)] : [VOICE_RESUME];
+      return st ? [VOICE_RESUME, ...setStartLines(st, skip)] : [VOICE_RESUME];
     }
     case "step_done": {
       const k = ev.step;
-      if (!Number.isInteger(k) || k < 0 || k >= LAST_STEP) return [];
+      if (!Number.isInteger(k) || k < 0 || k >= total - 1) return [];
       const out = [encouragement(ctx.day, k)];
-      if (k + 1 === TOTAL_STEPS / 2) out.push(VOICE_HALF);
-      if (restFollowsStep(k)) out.push(`휴식 ${spokenSeconds(ev.restSec)}.`);
-      else out.push(...setStartLines(steps[k + 1]));
+      // 절반 — 보통 10스텝의 5번째(스텝 4), 한 운동 5세트의 3번째(스텝 2, §19-11) ✓
+      if (k + 1 === Math.ceil(total / 2)) out.push(VOICE_HALF);
+      if (restFollowsSessionStep(k, skip)) out.push(`휴식 ${spokenSeconds(ev.restSec)}.`);
+      else out.push(...setStartLines(steps[k + 1], skip));
       return out;
     }
     case "rest_end": {
       const st = steps[ev.step];
-      return st ? restEndLines(st) : [];
+      return st ? restEndLines(st, skip) : [];
     }
     case "session_done": {
-      const t = setTotals(ctx.target);
+      const t = setTotals(activeTarget(ctx.target, skip)); // 쉬는 운동은 0 — 그날 실제로 한 총합(§19-11)
       const out = [VOICE_DONE, `총 ${t.pullup + t.pushup}회.`];
       if (ev.durationSec !== null && isValidDurationSec(ev.durationSec)) out.push(`${spokenDuration(ev.durationSec)} 걸렸어요.`);
       const tomorrow = ctx.tomorrow ? tomorrowLine(ctx, ctx.tomorrow) : null;
@@ -308,16 +330,18 @@ export function workoutVoicePrefetch(ctx: WorkoutVoiceContext): string[] {
       out.push(text);
     }
   };
+  const skip = ctx.skip ?? null;
+  const lastStep = sessionSteps(ctx.target, skip).length - 1; // 보통 9, 한 운동만 하는 날 4(§19-11)
   add(workoutVoiceLines(ctx, { kind: "session_start" }));
-  for (let k = 0; k < LAST_STEP; k++) {
-    for (const restSec of restFollowsStep(k) ? WORKOUT_REST_PRESET_SEC : [DEFAULT_REST_SEC]) {
+  for (let k = 0; k < lastStep; k++) {
+    for (const restSec of restFollowsSessionStep(k, skip) ? WORKOUT_REST_PRESET_SEC : [DEFAULT_REST_SEC]) {
       add(workoutVoiceLines(ctx, { kind: "step_done", step: k, restSec }));
     }
   }
   add(REST_CUES.map((c) => c.text));
-  for (const st of stepsAfterRest(ctx.target)) add(workoutVoiceLines(ctx, { kind: "rest_end", step: st.step }));
+  for (const st of stepsAfterSessionRest(ctx.target, skip)) add(workoutVoiceLines(ctx, { kind: "rest_end", step: st.step }));
   add(workoutVoiceLines(ctx, { kind: "session_resume", step: 0, resting: true }));
-  for (let k = 1; k <= LAST_STEP; k++) add(workoutVoiceLines(ctx, { kind: "session_resume", step: k, resting: false }));
+  for (let k = 1; k <= lastStep; k++) add(workoutVoiceLines(ctx, { kind: "session_resume", step: k, resting: false }));
   add(workoutVoiceLines(ctx, { kind: "session_done", durationSec: null }));
   return out;
 }

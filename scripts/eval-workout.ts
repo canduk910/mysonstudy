@@ -57,6 +57,18 @@ import {
   workoutLog,
   decideInjury,
   canStartInjury,
+  canResumeInjury,
+  skipOn,
+  sessionSteps,
+  sessionStepCount,
+  restFollowsSessionStep,
+  stepFollowsSessionRest,
+  stepsAfterSessionRest,
+  activeTarget,
+  otherExercise,
+  setTotals,
+  type InjuryScope,
+  type WorkoutExercise,
   isWorkoutRestLabel,
   normalizeInjuryNote,
   workoutInjuryLog,
@@ -85,6 +97,12 @@ import {
   formatElapsedClock,
   formatKstTime,
   injuryLogText,
+  eventText,
+  partialRestBanner,
+  noResumeReason,
+  carryInjuryLabel,
+  INJURY_SCOPE_OPTIONS,
+  INJURY_HEALTHY_RM_NOTE,
   INJURY_RETEST_NOTE,
   INJURY_SAFETY_LINES,
   INJURY_START_TEXT,
@@ -96,7 +114,9 @@ import {
   REST_CUE_LEAD_MS,
   REST_CUE_STALE_MS,
   restCuePlan,
+  restEndPhrase,
   sessionOpenEvent,
+  summaryLine,
   spokenDuration,
   spokenSeconds,
   stepName,
@@ -1710,7 +1730,7 @@ scenario("날짜 방어", "정규화 안 된 사건열", () => {
   const brokenLast = { ...targetFor(BASE, 2) };
   const raw: WorkoutCycleRecord = {
     ...c1,
-    events: [...c1.events, { date: "", at: "", kind: "complete", day: 2, targetDay: 2, failed: null, reps: brokenLast, durationSec: null }],
+    events: [...c1.events, { date: "", at: "", kind: "complete", day: 2, targetDay: 2, failed: null, reps: brokenLast, durationSec: null, skipped: null }],
   };
   const norm = captureWarn(() => normalizeWorkoutCycle(raw)).value;
   const st = todayStatus(raw, D0);
@@ -1735,8 +1755,8 @@ scenario("날짜 방어", "정규화 안 된 사건열", () => {
   const qa: WorkoutCycleRecord = {
     ...newCycle(),
     events: [
-      { date: dt(0), at: "", kind: "complete", day: 6, targetDay: 6, failed: null, reps: brokenLast, durationSec: null },
-      { date: dt(1), at: "", kind: "fail", day: 7, targetDay: 7, failed: FAIL_PU0, reps: brokenLast, durationSec: null },
+      { date: dt(0), at: "", kind: "complete", day: 6, targetDay: 6, failed: null, reps: brokenLast, durationSec: null, skipped: null },
+      { date: dt(1), at: "", kind: "fail", day: 7, targetDay: 7, failed: FAIL_PU0, reps: brokenLast, durationSec: null, skipped: null },
     ],
   };
   let threw = "";
@@ -1803,7 +1823,7 @@ const ZERO_REPS = (): SetPair => ({ pullup: [0, 0, 0, 0, 0], pushup: [0, 0, 0, 0
 
 /** 손으로 만든 사건 — 엔진 판정을 거치지 않는다(불변식 밖 사건열·깨진 사건 시나리오 전용) */
 function rawEvent(date: string, kind: "complete" | "fail", day: number, targetDay = day): WorkoutEvent {
-  return { date, at: nowIsoFor(date), kind, day, targetDay, failed: kind === "fail" ? FAIL_PU0 : null, reps: ZERO_REPS(), durationSec: null };
+  return { date, at: nowIsoFor(date), kind, day, targetDay, failed: kind === "fail" ? FAIL_PU0 : null, reps: ZERO_REPS(), durationSec: null, skipped: null };
 }
 
 /** 사이클 새로 시작 — 서버 흐름 그대로(decideStart → writes를 id로 upsert). 거절되면 던진다(시나리오 구성용) */
@@ -2194,6 +2214,7 @@ scenario("소요시간", "근사식 결정성", () => {
     failed,
     reps: repsForEvent(targetFor(BASE, day), kind, failed),
     durationSec: null,
+    skipped: null,
   });
   // 스펙 예(10/18RM): Day 1 완주 = 20×3 + 35×2 + 10×10 + 4×120 = 710초, Day 23 = 39×3 + 54×2 + 100 + 480 = 805초
   const d1 = estimateEventSec(ev(1, "complete", null));
@@ -2957,7 +2978,7 @@ scenario(B13, "판정 — 시작·끝·같은 날 정정·거절", () => {
     B13,
     "start — 오늘부터 열린 부상 휴식 추가·note trim·startedAt·rev+1·사건 불변",
     d3 === dt(2) && r.status === "ok" && started !== null &&
-      eq(started.injuryRests, [{ startDate: dt(3), endDate: null, note: "왼쪽 어깨", startedAt: nowIsoFor(dt(3)) }]) &&
+      eq(started.injuryRests, [{ startDate: dt(3), endDate: null, note: "왼쪽 어깨", startedAt: nowIsoFor(dt(3)), scope: "all", earlierScopes: [] }]) &&
       started.rev === c3.rev + 1 && eq(started.events, c3.events) && r.injury?.startDate === dt(3) && !r.removed,
     S(r),
   );
@@ -2968,7 +2989,7 @@ scenario(B13, "판정 — 시작·끝·같은 날 정정·거절", () => {
   add(
     B13,
     "end — 다른 날이면 endDate = 오늘(그날 포함)·rev+1·removed false",
-    ended.status === "ok" && eq(ended.next.injuryRests, [{ startDate: dt(3), endDate: dt(6), note: "왼쪽 어깨", startedAt: nowIsoFor(dt(3)) }]) && ended.next.rev === s1.rev + 1 && !ended.removed && ended.injury?.endDate === dt(6),
+    ended.status === "ok" && eq(ended.next.injuryRests, [{ startDate: dt(3), endDate: dt(6), note: "왼쪽 어깨", startedAt: nowIsoFor(dt(3)), scope: "all", earlierScopes: [] }]) && ended.next.rev === s1.rev + 1 && !ended.removed && ended.injury?.endDate === dt(6),
     S(ended),
   );
   const same = injury(s1, dt(3), "end");
@@ -3129,7 +3150,7 @@ scenario(B13, "새 사이클 시작이 열린 부상 휴식을 닫는다", () =>
   add(
     B13,
     "사건 0개 제자리 교체 → 같은 문서 injuryRests 유지하되 닫힘(endDate = 오늘) · 상태 not_started",
-    replaced.status === "ok" && replaced.mode === "replaced" && eq(replaced.record.injuryRests, [{ startDate: D0, endDate: dt(2), note: "어깨", startedAt: nowIsoFor(D0) }]) && desc(todayStatus(replaced.record, dt(2))) === "not_started(1)",
+    replaced.status === "ok" && replaced.mode === "replaced" && eq(replaced.record.injuryRests, [{ startDate: D0, endDate: dt(2), note: "어깨", startedAt: nowIsoFor(D0), scope: "all", earlierScopes: [] }]) && desc(todayStatus(replaced.record, dt(2))) === "not_started(1)",
     S(replaced.status === "ok" ? replaced.record.injuryRests : replaced),
   );
 });
@@ -3163,8 +3184,8 @@ scenario(B13, "정규화 — 없음 → []·깨진 항목 버림·undefined 없�
     }),
   );
   const want: WorkoutInjuryRest[] = [
-    { startDate: dt(1), endDate: dt(2), note: "어깨", startedAt: nowIsoFor(dt(1)) },
-    { startDate: dt(8), endDate: null, note: null, startedAt: nowIsoFor(dt(8)) },
+    { startDate: dt(1), endDate: dt(2), note: "어깨", startedAt: nowIsoFor(dt(1)), scope: "all", earlierScopes: [] },
+    { startDate: dt(8), endDate: null, note: null, startedAt: nowIsoFor(dt(8)), scope: "all", earlierScopes: [] },
   ];
   add(B13, "깨진 항목(달력 밖·end<start·겹침·열린 것이 마지막 아님) 4개 버림 + 경고 4번 · 메모 trim/빈 값 null · undefined 없음", eq(value.injuryRests, want) && warns.length === 4 && isPlainData(value.injuryRests), `${S(value.injuryRests)} warns=${warns.length}`);
   const notArr = normalizeWorkoutCycle({ ...c3, injuryRests: "oops" });
@@ -3273,6 +3294,395 @@ scenario(B13, "문구·배선(소스)", () => {
   );
   const view = read("../components/workout-view.tsx");
   add(B13, "화면 — /api/workout/injury start·end · 오늘 카드 injury · 하단 시작 링크·패널은 엔진 canStartInjury일 때만(세션 중 숨김)", /"\/api\/workout\/injury"/.test(view) && /action: "start"/.test(view) && /action: "end"/.test(view) && /t\.kind === "injury" &&/.test(view) && /\{snap\.canStartInjury && !sessionOpen && \(/.test(view) && /panel === "injury_start" && snap\.canStartInjury/.test(view), "");
+});
+
+// ===========================================================================
+// 14) 한 운동만 쉬기 — 풀업만 / 푸시업만 (§19-11, 2026-11-29) — 성한 운동은 사다리를 계속 오르고 다친 운동은 쉰다.
+//   빠진 몫을 성한 운동에 얹지 않는다. 다친 운동의 복귀는 RM 재측정(새 사이클)뿐. 모든 시나리오를 pullup·pushup 두 범위로 대칭으로 돈다.
+//   픽스처: Day k 완료 = dt(k−1)(k=1..3), dt(3) = Day 4 운동일. Day 4 목표 풀업 [6,5,5,4,3](23) · 푸시업 [9,8,8,7,6](38).
+// ===========================================================================
+const B14 = "한 운동만 쉬기";
+const SCOPES: WorkoutExercise[] = ["pullup", "pushup"];
+
+/** 부상 휴식 판정(범위 포함) — 결과 그대로 */
+function inj(c: WorkoutCycleRecord, date: string, action: "start" | "end" | "scope", scope: InjuryScope = "all", note: string | null = null, expectedRev = c.rev) {
+  return decideInjury({ record: c, action, expectedRev, note, scope, todayKst: date, nowIso: nowIsoFor(date) });
+}
+function injOk(c: WorkoutCycleRecord, date: string, action: "start" | "end" | "scope", scope: InjuryScope = "all", note: string | null = null): WorkoutCycleRecord {
+  const r = inj(c, date, action, scope, note);
+  if (r.status !== "ok") throw new Error(`시나리오 오류: ${date} decideInjury(${action},${scope}) → ${r.status}`);
+  return r.next;
+}
+/** 서버 흐름 그대로 기록 — 화면이 본 skip(스냅샷 partialRest)을 싣는다 */
+function logSkip(c: WorkoutCycleRecord, date: string, kind: "complete" | "fail", failed: FailedAt | null = null, skip: WorkoutExercise | null = skipOn(c, date)) {
+  const st = todayStatus(c, date);
+  if (st.kind !== "workout") throw new Error(`시나리오 오류: ${date} 상태가 ${desc(st)}`);
+  return decideLog(c, { expectedRev: c.rev, kind, day: st.day, targetDay: st.targetDay, failed: kind === "fail" ? failed : null, durationSec: null, skip, todayKst: date, nowIso: nowIsoFor(date) });
+}
+function logSkipOk(c: WorkoutCycleRecord, date: string, kind: "complete" | "fail", failed: FailedAt | null = null): WorkoutCycleRecord {
+  const r = logSkip(c, date, kind, failed);
+  if (r.status !== "ok") throw new Error(`시나리오 오류: ${date} decideLog(skip) → ${r.status}`);
+  return r.next;
+}
+/** fromDate부터 days일 — 운동일이면 skip 완료 기록, 아니면 지나간다 */
+function runSkip(c: WorkoutCycleRecord, fromDate: string, days: number): WorkoutCycleRecord {
+  for (let i = 0; i < days; i++) {
+    const d = shiftDateString(fromDate, i);
+    if (todayStatus(c, d).kind === "workout") c = logSkipOk(c, d, "complete");
+  }
+  return c;
+}
+
+scenario(B14, "정규화 — scope·earlierScopes·skipped 기본값, undefined 없음", () => {
+  const { c: c3 } = doneThrough(3);
+  const raw = {
+    ...c3,
+    events: c3.events.map(({ skipped: _s, ...e }) => e),
+    injuryRests: [
+      { startDate: dt(3), endDate: dt(4), note: null, startedAt: nowIsoFor(dt(3)) }, // 범위 없음 → all
+      { startDate: dt(6), endDate: null, note: null, startedAt: nowIsoFor(dt(6)), scope: "pushup", earlierScopes: [{ until: dt(7), scope: "all" }, { until: dt(7), scope: "pullup" }, { until: dt(5), scope: "all" }, { until: "bad", scope: "all" }, { until: dt(8), scope: "weird" }] },
+    ],
+  };
+  const n = normalizeWorkoutCycle(raw);
+  add(
+    B14,
+    "옛 사건 skipped → null · 옛 항목 scope → all · earlierScopes 순서 어긋남·시작일 앞·달력 밖 버림 · 모르는 scope → all · 직렬화 가능",
+    n.events.every((e) => e.skipped === null) && n.injuryRests[0].scope === "all" && eq(n.injuryRests[0].earlierScopes, []) &&
+      n.injuryRests[1].scope === "pushup" && eq(n.injuryRests[1].earlierScopes, [{ until: dt(7), scope: "all" }, { until: dt(8), scope: "all" }]) && isPlainData(n),
+    S(n.injuryRests),
+  );
+  const ev = normalizeWorkoutEvent({ ...c3.events[0], skipped: "pushup" });
+  const evBad = normalizeWorkoutEvent({ ...c3.events[0], skipped: "squat" });
+  add(B14, "사건 skipped — 유효값 보존 · 형식 밖 → null · 쓰기 경계 뒤에도 보존", ev.skipped === "pushup" && evBad.skipped === null && normalizeWorkoutCycle({ ...c3, events: [ev] }).events[0].skipped === "pushup", S([ev.skipped, evBad.skipped]));
+  const closed = normalizeWorkoutCycle({ ...c3, injuryRests: [{ startDate: dt(3), endDate: dt(5), note: null, startedAt: nowIsoFor(dt(3)), scope: "pullup", earlierScopes: [{ until: dt(5), scope: "all" }] }] });
+  add(B14, "닫힌 항목 — 끝난 날 이후(같은 날 포함)의 지난 범위는 버림", eq(closed.injuryRests[0].earlierScopes, []), S(closed.injuryRests[0]));
+});
+
+scenario(B14, "범위 바꾸기 판정 — all ↔ pullup ↔ pushup, 열린 것 없으면 거절", () => {
+  const { c: c3 } = doneThrough(3);
+  const a = injOk(c3, dt(3), "start", "all", "왼쪽 어깨");
+  const toPu = inj(a, dt(4), "scope", "pullup");
+  const puRec = toPu.status === "ok" ? toPu.next : a;
+  const toPs = inj(puRec, dt(6), "scope", "pushup");
+  const psRec = toPs.status === "ok" ? toPs.next : puRec;
+  const back = inj(psRec, dt(6), "scope", "all"); // 같은 날 두 번 → 그날은 마지막 범위만
+  const backRec = back.status === "ok" ? back.next : psRec;
+  add(
+    B14,
+    "새 항목 없이 scope만 · rev+1 · 지난 범위 [~dt3 all, dt4~dt5 pullup] · 같은 날 다시 바꾸면 구간을 더 쌓지 않음 · 메모·시작일 그대로",
+    toPu.status === "ok" && toPs.status === "ok" && back.status === "ok" &&
+      backRec.injuryRests.length === 1 && backRec.injuryRests[0].scope === "all" && backRec.injuryRests[0].note === "왼쪽 어깨" && backRec.injuryRests[0].startDate === dt(3) &&
+      eq(backRec.injuryRests[0].earlierScopes, [{ until: dt(3), scope: "all" }, { until: dt(5), scope: "pullup" }]) && backRec.rev === a.rev + 3,
+    S(backRec.injuryRests),
+  );
+  const same = inj(puRec, dt(4), "scope", "pullup");
+  add(B14, "같은 값이어도 ok · rev는 올린다 · 범위 그대로", same.status === "ok" && same.next.rev === puRec.rev + 1 && same.next.injuryRests[0].scope === "pullup", S(same.status));
+  const startSame = inj(c3, dt(3), "start", "pushup");
+  const sameDay = startSame.status === "ok" ? inj(startSame.next, dt(3), "scope", "pullup") : startSame;
+  add(B14, "시작한 날 바꾸면 지난 구간 없음(그날은 마지막 범위)", sameDay.status === "ok" && eq(sameDay.next.injuryRests[0].earlierScopes, []) && sameDay.next.injuryRests[0].scope === "pullup", S(sameDay.status === "ok" ? sameDay.next.injuryRests : sameDay));
+  const ended = injOk(injOk(a, dt(5), "end"), dt(6), "start", "all");
+  const none = inj(c3, dt(3), "scope", "pullup");
+  const closedOnly = inj(injOk(a, dt(5), "end"), dt(6), "scope", "pullup");
+  add(
+    B14,
+    "열린 것 없음 → stale_state(없음·닫힌 것만) · rev 불일치 → conflict · 닫힌 사이클 → not_active",
+    none.status === "stale_state" && closedOnly.status === "stale_state" && inj(a, dt(4), "scope", "pullup", null, a.rev - 1).status === "conflict" &&
+      inj({ ...ended, status: "abandoned" }, dt(7), "scope", "pullup").status === "not_active",
+    S([none.status, closedOnly.status]),
+  );
+  add(B14, "start — 범위를 함께 저장(기본 all) · 생략하면 all", startSame.status === "ok" && startSame.injury?.scope === "pushup" && injury(c3, dt(3), "start").status === "ok" && (injury(c3, dt(3), "start") as { injury: WorkoutInjuryRest }).injury.scope === "all", "");
+});
+
+for (const sc of SCOPES) {
+  const healthy = otherExercise(sc);
+  const label = `${sc}만 쉼`;
+  scenario(B14, `[${label}] 오늘 상태·스냅샷·일정`, () => {
+    const { c: c3 } = doneThrough(3);
+    const p = injOk(c3, dt(3), "start", sc, "어깨");
+    const st = todayStatus(p, dt(3));
+    const snap = snapshot(p, dt(3));
+    add(
+      B14,
+      `[${label}] injury 아님 — 원래 상태(workout(4,4)) 그대로 + 스냅샷 partialRest · upcoming·plan ▶는 부상 휴식이 없을 때와 같다`,
+      desc(st) === desc(todayStatus(c3, dt(3))) && desc(st) === "workout(4,4)" &&
+        eq(snap.partialRest, { scope: sc, since: dt(3), days: 1, note: "어깨" }) &&
+        eq(snap.upcoming, snapshot(c3, dt(3)).upcoming) && snap.plan.find((r) => r.current)?.day === 4 && skipOn(p, dt(3)) === sc && isPlainData(snap),
+      `${desc(st)} ${S(snap.partialRest)}`,
+    );
+    const statuses = [dt(4), dt(5), dt(6)].map((d) => desc(todayStatus(p, d)));
+    add(B14, `[${label}] 다른 날의 상태도 원래 규칙 그대로(injury 없음)`, statuses.every((x) => !x.startsWith("injury")) && eq(statuses, [dt(4), dt(5), dt(6)].map((d) => desc(todayStatus(c3, d)))), S(statuses));
+    const all = injOk(c3, dt(3), "start", "all");
+    add(B14, `[${label}] 대조 — 전부 쉬면 injury·partialRest null`, todayStatus(all, dt(3)).kind === "injury" && snapshot(all, dt(3)).partialRest === null && skipOn(all, dt(3)) === null, "");
+  });
+
+  scenario(B14, `[${label}] 세트표·세션 스텝(5스텝, 세트마다 휴식)·목표 합계`, () => {
+    const target = targetFor(BASE, 4);
+    const steps = sessionSteps(target, sc);
+    add(
+      B14,
+      `[${label}] 스텝 5개 — 전부 ${healthy}, setIndex = 스텝, reps = 목표 그대로(빠진 몫을 얹지 않는다)`,
+      steps.length === 5 && sessionStepCount(sc) === 5 && steps.every((x, k) => x.exercise === healthy && x.step === k && x.setIndex === k && x.reps === target[healthy][k]),
+      S(steps),
+    );
+    const restAfter = [0, 1, 2, 3, 4].filter((k) => restFollowsSessionStep(k, sc));
+    const afterRest = [0, 1, 2, 3, 4].filter((k) => stepFollowsSessionRest(k, sc));
+    add(
+      B14,
+      `[${label}] ✓ 뒤 휴식 [0,1,2,3](마지막 스텝은 곧바로 완료) · 휴식 뒤 스텝 [1,2,3,4] · 휴식 끝 안내 대상 4개 · 범위 밖 false`,
+      eq(restAfter, [0, 1, 2, 3]) && eq(afterRest, [1, 2, 3, 4]) && eq(stepsAfterSessionRest(target, sc).map((x) => x.step), [1, 2, 3, 4]) && !restFollowsSessionStep(-1, sc) && !restFollowsSessionStep(1.5, sc),
+      `${S(restAfter)} ${S(afterRest)}`,
+    );
+    const at = activeTarget(target, sc);
+    add(
+      B14,
+      `[${label}] 목표 합계는 ${healthy}만 — 쉬는 운동 0, ${healthy}는 그대로(${setTotals(target)[healthy]})`,
+      setTotals(at)[sc] === 0 && setTotals(at)[healthy] === setTotals(target)[healthy] && eq(at[healthy], target[healthy]),
+      S(setTotals(at)),
+    );
+    const ord = [0, 1, 2, 3, 4].map((k) => roundDisplayOrder(k, null, sc).order[0]);
+    const held = roundDisplayOrder(2, 1, sc);
+    add(B14, `[${label}] 세트 목록 순서 — 스텝 = 세트(지금 세트 맨 위) · 축하 중 붙잡기`, eq(ord, [0, 1, 2, 3, 4]) && eq(held.order, [1, 2, 3, 4, 0]) && held.doneFrom === 4, `${S(ord)} ${S(held)}`);
+  });
+
+  scenario(B14, `[${label}] 기록 — 서버가 skipped를 찍는다·대조·실패 계산`, () => {
+    const { c: c3 } = doneThrough(3);
+    const p = injOk(c3, dt(3), "start", sc);
+    const target = targetFor(BASE, 4);
+    const ok = logSkip(p, dt(3), "complete");
+    add(
+      B14,
+      `[${label}] complete — skipped = ${sc}(서버 판정) · ${sc} reps [0×5] · ${healthy} reps = 목표 · Day 4 ✓ 다음 날 Day 5`,
+      ok.status === "ok" && ok.event.skipped === sc && eq(ok.event.reps[sc], [0, 0, 0, 0, 0]) && eq(ok.event.reps[healthy], target[healthy]) &&
+        desc(todayStatus(ok.next, dt(4))) === "workout(5,5)",
+      S(ok.status === "ok" ? ok.event : ok),
+    );
+    add(B14, `[${label}] 화면 skip 불일치 → stale_state(null 보냄 / 반대 운동 보냄)`, logSkip(p, dt(3), "complete", null, null).status === "stale_state" && logSkip(p, dt(3), "complete", null, healthy).status === "stale_state", "");
+    add(B14, `[${label}] 부상 휴식 없는데 skip을 보냄 → stale_state · 보통 기록(skip 생략)은 그대로 ok·skipped null`, logSkip(c3, dt(3), "complete", null, sc).status === "stale_state" && (() => { const r = decideLog(c3, { expectedRev: c3.rev, kind: "complete", day: 4, targetDay: 4, failed: null, durationSec: null, todayKst: dt(3), nowIso: nowIsoFor(dt(3)) }); return r.status === "ok" && r.event.skipped === null; })(), "");
+    add(B14, `[${label}] 쉬는 운동에서 실패 → 거절(RangeError — 라우트 zod가 400으로 먼저 막는다)`, throws(() => logSkip(p, dt(3), "fail", { exercise: sc, setIndex: 1, reps: null })), "");
+    const f = logSkip(p, dt(3), "fail", { exercise: healthy, setIndex: 2, reps: 3 });
+    const want = [target[healthy][0], target[healthy][1], 3, 0, 0];
+    add(
+      B14,
+      `[${label}] fail(${healthy} 3세트 3회) — 앞 세트 목표·실패 세트 입력·이후 0 · 쉬는 운동 0 · 다음 날 회복`,
+      f.status === "ok" && eq(f.event.reps[healthy], want) && eq(f.event.reps[sc], [0, 0, 0, 0, 0]) && f.event.skipped === sc && desc(todayStatus(f.next, dt(4))) === "recovery(4)",
+      S(f.status === "ok" ? f.event.reps : f),
+    );
+    const f2 = logSkip(p, dt(3), "fail", { exercise: healthy, setIndex: 0, reps: 99 });
+    add(B14, `[${label}] fail 1세트 횟수는 목표로 클램프`, f2.status === "ok" && f2.event.reps[healthy][0] === target[healthy][0] && f2.event.failed?.reps === target[healthy][0], "");
+  });
+
+  scenario(B14, `[${label}] 재생·진행률·볼륨·소요시간`, () => {
+    const { c: c3 } = doneThrough(3);
+    const p = runSkip(injOk(c3, dt(3), "start", sc), dt(3), 8); // dt3..dt10 — Day 4,5 ✓ · Day 6 휴식(dt5) · Day 7..11 ✓
+    const plain = completeThrough(c3, dt(3), 11).c;
+    const r = replay(p.events);
+    const rPlain = replay(plain.events);
+    add(
+      B14,
+      `[${label}] 재생은 보통과 같다 — Day가 오르고 진행률에 든다(완료 Day·nextDay가 보통 완료와 같음)`,
+      eq(r.completedDays, rPlain.completedDays) && r.nextDay === rPlain.nextDay && snapshot(p, dt(10)).progress.done === snapshot(plain, dt(10)).progress.done,
+      `${S(r.completedDays)} next=${r.nextDay}`,
+    );
+    const skippedVol = p.events.filter((e) => e.skipped === sc).length;
+    add(
+      B14,
+      `[${label}] 볼륨 — 쉬는 동안 ${sc}는 늘지 않는다(앞 3일분만) · ${healthy}는 보통과 같다 · 계획표 🩹`,
+      r.volume[sc] === replay(c3.events).volume[sc] && r.volume[healthy] === rPlain.volume[healthy] && skippedVol === 7 &&
+        snapshot(p, dt(10)).plan.filter((x) => x.skipped).map((x) => x.day).join(",") === "4,5,7,8,9,10,11",
+      S(r.volume),
+    );
+    const ev = p.events.find((e) => e.skipped === sc)!;
+    const repsSum = sum(ev.reps[healthy]);
+    const want = repsSum * (healthy === "pullup" ? DURATION_ESTIMATE_SEC.pullupRep : DURATION_ESTIMATE_SEC.pushupRep) + 5 * DURATION_ESTIMATE_SEC.step + 4 * DEFAULT_REST_SEC;
+    const failEv = logSkip(injOk(c3, dt(3), "start", sc), dt(3), "fail", { exercise: healthy, setIndex: 2, reps: 0 });
+    const failWant =
+      failEv.status === "ok"
+        ? sum(failEv.event.reps[healthy]) * (healthy === "pullup" ? DURATION_ESTIMATE_SEC.pullupRep : DURATION_ESTIMATE_SEC.pushupRep) + 3 * DURATION_ESTIMATE_SEC.step + 2 * DEFAULT_REST_SEC
+        : -1;
+    add(
+      B14,
+      `[${label}] 근사 소요시간 — 완주 = reps×계수 + 5스텝×10 + 휴식 4번×120(세트마다) / 3세트 실패 = 3스텝 + 휴식 2번`,
+      estimateEventSec(ev) === want && failEv.status === "ok" && estimateEventSec(failEv.event) === failWant,
+      `${estimateEventSec(ev)} vs ${want}`,
+    );
+  });
+
+  scenario(B14, `[${label}] 지킨 날 — 한 운동 쉬는 기간은 부상 휴식 날이 아니다`, () => {
+    const { c: c3 } = doneThrough(3);
+    const p = injOk(c3, dt(3), "start", sc);
+    // dt3(Day 4)을 건너뛰면 끊긴다 — 전부 쉬기였으면 지킨 날
+    add(
+      B14,
+      `[${label}] 운동일 건너뜀(dt3) → 지킨 날 아님·라벨 null / 전부 쉬기면 '부상 휴식'`,
+      !keptDays([p], dt(3)).includes(dt(3)) && todayLabel([p], dt(3)) === null && todayLabel([injOk(c3, dt(3), "start", "all")], dt(3)) === "부상 휴식",
+      S(keptDays([p], dt(3))),
+    );
+    const logged = logSkipOk(p, dt(3), "complete");
+    add(B14, `[${label}] 성한 운동을 기록하면 보통 사건처럼 지킨 날 · 라벨 'Day 4 ✓'`, keptDays([logged], dt(3)).includes(dt(3)) && todayLabel([logged], dt(3)) === "Day 4 ✓", "");
+    // 전부 쉬기 dt3~dt4 → dt5에 한 운동으로 바꿈 → dt3·dt4는 여전히 부상 휴식 날, dt5(Day 6 자리? 아니다 — 사다리가 멈췄으니 Day 4 운동일)는 아님
+    const changed = injOk(injOk(c3, dt(3), "start", "all"), dt(5), "scope", sc);
+    const k = keptDays([changed], dt(5));
+    add(
+      B14,
+      `[${label}] 전부 쉬기 → 한 운동으로 바꿔도 지난 전부 쉰 날(dt3·dt4)은 소급해 끊기지 않는다 · 바꾼 날(dt5, 운동일)은 운동해야 지킨 날`,
+      k.includes(dt(3)) && k.includes(dt(4)) && !k.includes(dt(5)) && todayLabel([changed], dt(4)) === "부상 휴식" && todayStatus(changed, dt(5)).kind === "workout",
+      S(k),
+    );
+  });
+
+  scenario(B14, `[${label}] 복귀 길 — skipped 기록 있으면 이어서 하기 거절`, () => {
+    const { c: c3 } = doneThrough(3);
+    const p = injOk(c3, dt(3), "start", sc);
+    const after = logSkipOk(p, dt(3), "complete");
+    const snapA = snapshot(after, dt(4));
+    add(
+      B14,
+      `[${label}] skipped 사건 있음 → end stale_state · canResumeInjury false · 스냅샷 injurySkippedExercise = ${sc}`,
+      inj(after, dt(4), "end").status === "stale_state" && !canResumeInjury(after) && !snapA.canResumeInjury && snapA.injurySkippedExercise === sc,
+      S([snapA.canResumeInjury, snapA.injurySkippedExercise]),
+    );
+    const sameDay = inj(after, dt(3), "end");
+    add(B14, `[${label}] 같은 날 시작·기록 뒤 끝내기도 거절(기록이 남았으니 지우지 않는다)`, sameDay.status === "stale_state", sameDay.status);
+    const noLog = inj(p, dt(4), "end");
+    const remove = inj(p, dt(3), "end");
+    add(
+      B14,
+      `[${label}] skipped 사건 없음 → 두 길(이어서 하기 ok — 다른 날이면 endDate, 같은 날이면 제거) · canResumeInjury true`,
+      canResumeInjury(p) && snapshot(p, dt(3)).canResumeInjury && noLog.status === "ok" && noLog.next.injuryRests[0].endDate === dt(4) && remove.status === "ok" && remove.removed,
+      S([noLog.status, remove.status]),
+    );
+    const prev = injOk(injOk(logSkipOk(p, dt(3), "complete"), dt(4), "scope", "all"), dt(5), "scope", "all");
+    add(B14, `[${label}] 한 운동 쉬다 전부 쉬기로 바꿨어도 쉬는 동안 skipped가 있으면 RM 다시 재기만`, !canResumeInjury(prev) && inj(prev, dt(6), "end").status === "stale_state" && todayStatus(prev, dt(6)).kind === "injury", "");
+  });
+
+  scenario(B14, `[${label}] carryInjury — 성한 운동만 재측정`, () => {
+    const { c: c3 } = doneThrough(3);
+    const p = logSkipOk(injOk(c3, dt(3), "start", sc, "왼쪽 어깨"), dt(3), "complete");
+    const newRm = { pullup: 30, pushup: 40 };
+    const go = (all: WorkoutCycleRecord[], carry: boolean | undefined, today = dt(5)) =>
+      decideStart(all, { rm: newRm, startDate: shiftDateString(today, 1), expectedActiveCycleId: pickActiveWorkoutCycle(all)?.id ?? null, carryInjury: carry, todayKst: today, nowIso: nowIsoFor(today) }, "c2");
+    const r = go([p], true);
+    const old = r.status === "ok" ? r.writes.find((w) => w.id === "c1") : undefined;
+    const fresh = r.status === "ok" ? r.record : undefined;
+    add(
+      B14,
+      `[${label}] 켬 — 옛 부상 휴식 오늘로 닫힘 · 새 사이클에 같은 범위·메모로 오늘 열림 · 다친 운동 RM = 옛 rm(요청값 무시) · 성한 운동은 새 RM`,
+      r.status === "ok" && old?.injuryRests[0]?.endDate === dt(5) &&
+        eq(fresh?.injuryRests, [{ startDate: dt(5), endDate: null, note: "왼쪽 어깨", startedAt: nowIsoFor(dt(5)), scope: sc, earlierScopes: [] }]) &&
+        fresh?.rm[sc] === RM[sc] && fresh?.rm[healthy] === newRm[healthy] && eq(fresh?.base, makeBase(fresh!.rm)),
+      S(fresh ? [fresh.rm, fresh.injuryRests] : r),
+    );
+    const nextDay = fresh ? snapshot(fresh, dt(6)) : null;
+    add(B14, `[${label}] 새 사이클 Day 1부터 성한 운동만(partialRest ${sc}) · 상태 workout(1,1)`, nextDay?.partialRest?.scope === sc && desc(nextDay!.today) === "workout(1,1)", S(nextDay?.partialRest));
+    const off = go([p], false);
+    add(
+      B14,
+      `[${label}] 끔(·생략) — 두 RM 다 요청값 · 부상 휴식 닫힘 · 새 사이클 injuryRests []`,
+      off.status === "ok" && eq(off.record.rm, newRm) && eq(off.record.injuryRests, []) && off.writes.find((w) => w.id === "c1")?.injuryRests[0]?.endDate === dt(5) &&
+        (() => { const u = go([p], undefined); return u.status === "ok" && eq(u.record.rm, newRm) && eq(u.record.injuryRests, []); })(),
+      S(off.status === "ok" ? off.record.rm : off),
+    );
+    const allOpen = injOk(c3, dt(3), "start", "all");
+    const ignoredAll = go([allOpen], true);
+    const ignoredNone = go([c3], true);
+    add(
+      B14,
+      `[${label}] 전부 쉬기 중·열린 것 없음 → carryInjury 무시(요청 RM 그대로·새 사이클 []) `,
+      ignoredAll.status === "ok" && eq(ignoredAll.record.rm, newRm) && eq(ignoredAll.record.injuryRests, []) &&
+        ignoredNone.status === "ok" && eq(ignoredNone.record.rm, newRm) && eq(ignoredNone.record.injuryRests, []),
+      "",
+    );
+    const zero = injOk(newCycle(), D0, "start", sc);
+    const rep = go([zero], true, dt(1));
+    add(
+      B14,
+      `[${label}] 사건 0개 제자리 교체 + 켬 → 같은 문서의 열린 부상 휴식 그대로 이어짐 · 다친 운동 RM 고정`,
+      rep.status === "ok" && rep.mode === "replaced" && rep.record.injuryRests.length === 1 && rep.record.injuryRests[0].endDate === null && rep.record.injuryRests[0].scope === sc && rep.record.rm[sc] === RM[sc] && rep.record.rm[healthy] === newRm[healthy],
+      S(rep.status === "ok" ? rep.record.injuryRests : rep),
+    );
+  });
+
+  scenario(B14, `[${label}] 음성 안내`, () => {
+    const target = targetFor(BASE, 7);
+    const ctx: WorkoutVoiceContext = { day: 7, targetDay: 7, isRepeat: false, target, tomorrow: { kind: "workout", day: 8, targetDay: 8 }, skip: sc };
+    const h = exerciseKo(healthy);
+    const tot = sum(target[healthy]);
+    const start = workoutVoiceLines(ctx, { kind: "session_start" });
+    add(
+      B14,
+      `[${label}] 시작 — 'Day 7, ${h} 5세트 총 ${tot}회.' + '${h} 1세트, ${target[healthy][0]}회.' (쉬는 운동은 말하지 않는다)`,
+      eq(start, [`Day 7, ${h} 5세트 총 ${tot}회.`, `${h} 1세트, ${target[healthy][0]}회.`]) && summaryLine(ctx) === start[0] && !start.join(" ").includes(exerciseKo(sc)),
+      S(start),
+    );
+    const done = [0, 1, 2, 3].map((k) => workoutVoiceLines(ctx, { kind: "step_done", step: k, restSec: 120 }));
+    add(
+      B14,
+      `[${label}] ✓마다 격려 → '휴식 2분.' · '절반 끝났어요.'는 3세트 ✓(스텝 2)에서만 · 마지막 스텝 step_done 없음`,
+      done.every((d, k) => d[0] === encouragement(7, k) && d[d.length - 1] === "휴식 2분.") &&
+        done.map((d) => d.includes(VOICE_HALF)).join() === "false,false,true,false" && eq(workoutVoiceLines(ctx, { kind: "step_done", step: 4, restSec: 120 }), []),
+      S(done),
+    );
+    const ends = [1, 2, 3, 4].map((k) => workoutVoiceLines(ctx, { kind: "rest_end", step: k }));
+    add(
+      B14,
+      `[${label}] 휴식 끝 '다음, ${h} 2세트 n회' · '마지막 세트예요.'는 5세트에서만 · '마지막 라운드예요.' 없음`,
+      eq(ends[0], [`다음, ${h} 2세트 ${target[healthy][1]}회`]) && eq(ends[3], [`다음, ${h} 5세트 ${target[healthy][4]}회`, VOICE_LAST_SET]) &&
+        !ends.flat().includes(VOICE_LAST_ROUND) && restEndPhrase(sessionSteps(target, sc)[2]) === ends[1][0],
+      S(ends),
+    );
+    const fin = workoutVoiceLines(ctx, { kind: "session_done", durationSec: 600 });
+    add(B14, `[${label}] 오늘 완료 — '오늘 운동 완료!' → '총 ${tot}회.'(성한 운동만) → 소요시간 → 내일`, eq(fin, [VOICE_DONE, `총 ${tot}회.`, "10분 걸렸어요.", "내일은 Day 8 운동이에요."]), S(fin));
+    const pre = workoutVoicePrefetch(ctx);
+    add(
+      B14,
+      `[${label}] 미리 받기 — 중복 없음 · 상한 안 · 쉬는 운동 이름 없음 · 마지막 라운드 없음 · 휴식 3분 포함`,
+      new Set(pre).size === pre.length && pre.length <= PREFETCH_MAX_ITEMS && !pre.some((x) => x.includes(exerciseKo(sc) + " ")) && !pre.includes(VOICE_LAST_ROUND) && pre.includes("휴식 3분.") && pre.includes(VOICE_HALF),
+      `${pre.length}개`,
+    );
+    const normal: WorkoutVoiceContext = { ...ctx, skip: null };
+    const normalNoSkip: WorkoutVoiceContext = { day: 7, targetDay: 7, isRepeat: false, target, tomorrow: ctx.tomorrow };
+    add(B14, `[${label}] 보통 모드 불변 — skip null과 생략이 같은 조각`, eq(workoutVoicePrefetch(normal), workoutVoicePrefetch(normalNoSkip)), "");
+  });
+}
+
+scenario(B14, "문구·휴식 알림·표시", () => {
+  add(B14, "범위 선택지 3개(기본 전부 쉬기)·배너·이유·체크·성한 운동 안내", INJURY_SCOPE_OPTIONS.map((o) => o.label).join("|") === "전부 쉬기|풀업만 쉬기 — 푸시업은 계속|푸시업만 쉬기 — 풀업은 계속" && INJURY_SCOPE_OPTIONS[0].scope === "all" && partialRestBanner("pullup") === "🩹 풀업은 쉬는 중 — 오늘은 푸시업만" && partialRestBanner("pushup") === "🩹 푸시업은 쉬는 중 — 오늘은 풀업만" && noResumeReason(9, "pullup") === "쉬는 동안 Day 9까지 올라왔어요 — 풀업은 새로 재서 낮게 시작해요" && carryInjuryLabel("pullup") === "🩹 풀업은 계속 쉬기" && INJURY_HEALTHY_RM_NOTE === "지금 RM 그대로 둬도 돼요 — 원하면 다시 재세요", "");
+  const st = sessionSteps(targetFor(BASE, 1), "pullup")[2];
+  add(B14, "휴식 알림 다음 세트 문구 — 짝 없이 한 운동만('다음 · 3세트 · 푸시업 7')", restAlertMessage("pre", { label: restAlertLabel(st, null), setNo: 3 }).body === "다음 · 3세트 · 푸시업 7", restAlertLabel(st, null));
+  const { c: c3 } = doneThrough(3);
+  const logged = logSkipOk(injOk(c3, dt(3), "start", "pullup"), dt(3), "complete");
+  const ev = logged.events[logged.events.length - 1];
+  add(B14, "📒 결과 줄 끝 ' · 풀업 쉼' · 보통 기록은 그대로", eventText(ev) === "Day 4 완료 · 풀업 쉼" && eventText(c3.events[0]) === "Day 1 완료", eventText(ev));
+  const row = workoutInjuryLog([injOk(injOk(c3, dt(3), "start", "all"), dt(4), "scope", "pushup")], dt(4))[0];
+  add(B14, "📒 부상 휴식 줄은 마지막 범위 — '🩹 부상 휴식(푸시업만) …'", row.scope === "pushup" && injuryLogText(row) === "🩹 부상 휴식(푸시업만) 9/4(금) ~ 진행 중 · 2일", injuryLogText(row));
+});
+
+scenario(B14, "배선(소스)", () => {
+  const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const code = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  const logRoute = read("../app/api/workout/log/route.ts");
+  const injRoute = read("../app/api/workout/injury/route.ts");
+  const cycRoute = read("../app/api/workout/cycle/route.ts");
+  add(
+    B14,
+    "라우트 — log skip(enum·nullable·default null)·쉬는 운동 실패 400 refine / injury action scope·scope default all / cycle carryInjury default false · nullish 없음 · 양방향 묶음 유지",
+    /skip: z\.enum\(\["pullup", "pushup"\]\)\.nullable\(\)\.default\(null\)/.test(logRoute) && /b\.failed\.exercise === b\.skip/.test(logRoute) && /skip, todayKst, nowIso/.test(logRoute) &&
+      /action: z\.enum\(\["start", "end", "scope"\]\)/.test(injRoute) && /scope: z\.enum\(\["all", "pullup", "pushup"\]\)\.default\("all"\)/.test(injRoute) &&
+      /carryInjury: z\.boolean\(\)\.default\(false\)/.test(cycRoute) && /carryInjury,/.test(cycRoute) &&
+      ![logRoute, injRoute, cycRoute].some((r) => /\.nullish\(\)/.test(code(r))) &&
+      /\[WorkoutLogRequest, BodyInput\] extends \[BodyInput, WorkoutLogRequest\]/.test(logRoute) && /\[WorkoutCycleRequest, BodyInput\] extends \[BodyInput, WorkoutCycleRequest\]/.test(cycRoute),
+    "",
+  );
+  const view = read("../components/workout-view.tsx");
+  const sess = read("../components/workout-session.tsx");
+  add(
+    B14,
+    "화면 — 기록 요청에 skip · 범위 바꾸기 action scope · carryInjury · 세션은 sessionSteps(target, skip)·restFollowsSessionStep·roundDisplayOrder(…, skip) · 진행 보존 skip 대조",
+    /skip, \/\/ 화면이 본 쉬는 운동/.test(view) && /action: "scope"/.test(view) && /carryInjury: v\.carryInjury/.test(view) &&
+      /sessionSteps\(target, skip\)/.test(sess) && /restFollowsSessionStep\(step, skip\)/.test(sess) && /roundDisplayOrder\(step, held, skip\)/.test(sess) &&
+      /\(v\.skip \?\? null\) === m\.skip/.test(sess) && /durationSec, skip \}/.test(sess) && !/supersetSteps\(/.test(code(sess)),
+    "",
+  );
 });
 
 // ---------------------------------------------------------------------------

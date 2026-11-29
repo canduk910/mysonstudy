@@ -105,6 +105,12 @@ export interface WorkoutEvent {
    * 세션 없이 한 기록·옛 사건·범위 밖은 null → 읽을 때 근사치(estimateEventSec)로 보인다.
    */
   durationSec: number | null;
+  /**
+   * 한 운동만 쉬는 날의 기록(§19-11)이면 쉰 운동, 보통 기록이면 null. **서버가 찍는다** — decideLog가 기록 시점에 열린 부상 휴식의
+   * 범위를 보고 정한다(클라이언트 값을 믿지 않는다). 쉰 운동의 reps는 [0,0,0,0,0]. 옛 사건(필드 없음)은 정규화가 null로 채운다.
+   * ⚠️ normalizeWorkoutEvent에도 넣어 두었다 — 빠뜨리면 쓰기 직전 정규화가 조용히 지운다(durationSec과 같은 함정).
+   */
+  skipped: WorkoutExercise | null;
 }
 
 /** 소요시간의 출처 — 실측(세션이 잰 값) / 근사(사건의 reps·휴식 규칙으로 계산) */
@@ -133,6 +139,24 @@ export const INJURY_NOTE_MAX = 40;
 export const INJURY_RETEST_RECOMMEND_DAYS = 7;
 
 /**
+ * 부상 휴식의 범위(§19-11) — 쉬는 운동. `"all"` = 둘 다 쉼(§19-10 그대로), `"pullup"` = 풀업만 쉼(푸시업만 함),
+ * `"pushup"` = 푸시업만 쉼(풀업만 함).
+ */
+export type InjuryScope = "all" | WorkoutExercise;
+
+/**
+ * 범위를 바꾸기 전의 한 구간(§19-11 "범위 바꾸기") — `until`(KST, 그날 포함)까지 `scope`였다. 열린 항목의 범위를 바꾸면
+ * 지금 범위가 어제까지의 구간으로 여기 쌓인다(같은 날 바꾼 범위는 그날 끝 범위만 남는다).
+ * 범위 이력(SPEC §19-11): `scope`만 두면 `전부 쉬기` → `풀업만 쉬기`로 바꾸는 순간 이미 지나간 `전부 쉬기` 날들이 💪 지킨 날에서
+ * 빠져 스트릭이 소급해 끊긴다 — 그래서 지난 범위를 날짜로 남긴다(지킨 날 계산만 본다).
+ */
+export interface InjuryScopeSpan {
+  /** KST YYYY-MM-DD — 이 범위였던 마지막 날(그날 포함) */
+  until: string;
+  scope: InjuryScope;
+}
+
+/**
  * 부상 휴식 한 구간(§19-10) — "의사가 처방한 휴식"처럼 계획된 휴식과 같게 센다. **사건이 아니다** — 재생·진행률·볼륨·실패 수를 바꾸지 않는다.
  * 날짜는 서버가 찍는 KST 일자. 끝난 날(endDate)도 부상 휴식 날이다(그날 포함). 열려 있으면 endDate = null.
  */
@@ -145,6 +169,10 @@ export interface WorkoutInjuryRest {
   note: string | null;
   /** ISO UTC */
   startedAt: string;
+  /** 지금 범위(§19-11) — 옛 항목(필드 없음)은 정규화가 "all" */
+  scope: InjuryScope;
+  /** 범위를 바꾸기 전 구간들(until 오름차순, 시작일 이상·끝난 날 미만) — 옛 항목은 [] */
+  earlierScopes: InjuryScopeSpan[];
 }
 
 /** Firestore 컬렉션 `workoutCycles` / db.json `workoutCycles` 한 건 (§19-4) */
@@ -272,6 +300,8 @@ export interface CyclePlanRow extends PlanRow {
   fails: number;
   /** ▶ — 브리핑 displayDay와 같은 행(시작 전엔 없음) */
   current: boolean;
+  /** 🩹 — 이 Day(슬롯)에 한 운동만 쉰 기록(skipped)이 있다(§19-11) */
+  skipped: boolean;
 }
 
 /** 화면 한 번에 필요한 것 전부 — 서버 컴포넌트가 계산해 props로 넘긴다 */
@@ -301,6 +331,26 @@ export interface CycleSnapshot {
   canStartInjury: boolean;
   /** 오늘 복귀(끝난 날 = 오늘)해서 오늘은 다시 시작할 수 없는가 — 링크 대신 안내 한 줄 */
   injuryEndedToday: boolean;
+  /**
+   * 한 운동만 쉬는 중(§19-11) — 열린 부상 휴식의 범위가 pullup/pushup이고 시작일 ≤ 오늘이면. 오늘 상태(today)는 원래 상태 그대로이고,
+   * 세트표·세션·목표 합계는 화면이 이 scope로 성한 운동만 보인다(엔진 sessionSteps·activeTarget). since·days는 그 부상 휴식의 시작일 기준.
+   */
+  partialRest: PartialRest | null;
+  /**
+   * 열린 부상 휴식에서 "이어서 하기"로 복귀할 수 있는가(§19-11 4) — 이 부상 휴식 시작 뒤 skipped 사건이 하나라도 있으면 false
+   * (쉬는 동안 Day가 올라갔다 → RM 다시 재기만). 열린 것이 없으면 false. decideInjury(end)와 같은 정의(canResumeInjury).
+   */
+  canResumeInjury: boolean;
+  /** 이 부상 휴식 시작 뒤 마지막 skipped 사건의 쉰 운동 — 복귀 패널의 이유 한 줄("풀업은 새로 재서…"). 없으면 null */
+  injurySkippedExercise: WorkoutExercise | null;
+}
+
+/** 한 운동만 쉬는 중(§19-11) — 스냅샷의 partialRest */
+export interface PartialRest {
+  scope: WorkoutExercise;
+  since: string;
+  days: number;
+  note: string | null;
 }
 
 /** 지난 사이클 한 줄 — RM 변화는 다음 사이클 rm에서 파생한다(별도 필드 없음, §19-3) */
@@ -343,6 +393,8 @@ export interface WorkoutInjuryLogRow {
   /** 시작일 포함 일수 — 진행 중이면 오늘까지 */
   days: number;
   note: string | null;
+  /** 마지막 범위(§19-11 — 📒 줄은 마지막 범위를 보인다) */
+  scope: InjuryScope;
 }
 
 /** 📒 운동 기록 한 줄 — 사건 또는 부상 휴식. 화면은 이 순서 그대로 그린다(엔진 workoutJournal) */
@@ -356,6 +408,11 @@ export interface DecideLogInput {
   failed: FailedAt | null;
   /** 실측 소요시간(초) — 클라이언트 보고값. 정수 0..WORKOUT_DURATION_MAX_SEC가 아니면 사건엔 null로 싣는다(기록은 받는다) */
   durationSec: number | null;
+  /**
+   * 화면이 본 쉬는 운동(§19-11) — 서버가 정한 값(열린 한 운동 부상 휴식의 범위)과 다르면 stale_state(화면이 낡았다). 사건의 skipped는
+   * 이 값이 아니라 서버 판정이다. 생략(undefined)은 null과 같다(보통 기록).
+   */
+  skip?: WorkoutExercise | null;
   todayKst: string;
   nowIso: string;
 }
@@ -374,6 +431,11 @@ export interface DecideStartInput {
   rm: WorkoutRm;
   startDate: string;
   expectedActiveCycleId: string | null;
+  /**
+   * 🩹 다친 운동은 계속 쉬기(§19-11 5) — 활성 사이클에 열린 한 운동 부상 휴식이 있을 때만 받아들인다: 다친 운동의 RM은 요청 값이 아니라
+   * 옛 사이클 rm으로 고정하고, 새 사이클에 같은 범위·메모의 부상 휴식을 오늘 날짜로 연다. 열린 것이 없거나 "all"이면 무시. 생략 = false.
+   */
+  carryInjury?: boolean;
   todayKst: string;
   nowIso: string;
 }
@@ -395,10 +457,13 @@ export type DecideStartResult =
 /** 부상 휴식 판정 입력(§19-10) — 스토어가 원자 단위 안에서 읽은 record와 라우트가 한 번 정한 오늘·지금을 받는다 */
 export interface DecideInjuryInput {
   record: WorkoutCycleRecord;
-  action: "start" | "end";
+  /** start·end(§19-10) / scope = 열린 항목의 범위만 바꾸기(§19-11) */
+  action: "start" | "end" | "scope";
   expectedRev: number;
   /** start에만 의미 — trim 후 빈 값은 null, INJURY_NOTE_MAX자까지 */
   note: string | null;
+  /** start·scope의 범위(§19-11) — 생략은 "all". end는 무시 */
+  scope?: InjuryScope;
   todayKst: string;
   nowIso: string;
 }
@@ -406,7 +471,7 @@ export type DecideInjuryResult =
   | {
       status: "ok";
       next: WorkoutCycleRecord;
-      /** 시작했거나 끝낸 항목 — 같은 날 끝내기로 통째로 지웠으면 null */
+      /** 시작했거나 끝냈거나 범위를 바꾼 항목 — 같은 날 끝내기로 통째로 지웠으면 null */
       injury: WorkoutInjuryRest | null;
       /** 시작한 날 바로 복귀해 그 부상 휴식을 지웠는가(잘못 누름 정정) */
       removed: boolean;
@@ -615,9 +680,10 @@ export function stepsAfterRest(target: SetPair): WorkoutStep[] {
  * 돌려주는 값: 세트 번호(0..4)의 표시 순서와 완료 구역이 시작하는 위치 `doneFrom`(이 앞은 held·지금·남은 세트).
  * 화면(components/workout-session.tsx)이 쓰고, eval:workout "세트 목록 순서"가 스텝 0~9 × 축하 유무로 잠근다.
  */
-export function roundDisplayOrder(step: number, held: number | null): { order: number[]; doneFrom: number } {
+export function roundDisplayOrder(step: number, held: number | null, skip: WorkoutExercise | null = null): { order: number[]; doneFrom: number } {
   const last = SETS_PER_EXERCISE - 1;
-  const cur = Number.isInteger(step) ? Math.min(last, Math.max(0, Math.floor(step / 2))) : 0;
+  // 한 운동만 하는 세션(§19-11)은 스텝 = 세트(0..4), 보통 슈퍼세트는 세트 = floor(스텝/2)
+  const cur = Number.isInteger(step) ? Math.min(last, Math.max(0, skip === null ? Math.floor(step / 2) : step)) : 0;
   const top = held !== null && Number.isInteger(held) && held >= 0 && held < cur ? [held] : [];
   const ahead: number[] = [];
   const done: number[] = [];
@@ -626,6 +692,55 @@ export function roundDisplayOrder(step: number, held: number | null): { order: n
     (r >= cur ? ahead : done).push(r);
   }
   return { order: [...top, ...ahead, ...done], doneFrom: top.length + ahead.length };
+}
+
+// ---------------------------------------------------------------------------
+// 세션 스텝 — 보통(슈퍼세트 10스텝) / 한 운동만 쉬는 날(성한 운동 5스텝, §19-11). `skip` = 쉬는 운동(null = 보통).
+// 보통 모드는 위의 supersetSteps·restFollowsStep·stepFollowsRest·stepsAfterRest와 **같은 값**을 돌려준다(그대로 위임).
+// 한 운동 모드: 스텝 k = 성한 운동의 k번째 세트(setIndex = k), 세트마다 ✓ 뒤 휴식(마지막 스텝 제외 → [0,1,2,3]) — 슈퍼세트가 아니므로.
+// ---------------------------------------------------------------------------
+
+/** 쉬는 운동이 아닌 쪽 — 성한 운동 */
+export function otherExercise(e: WorkoutExercise): WorkoutExercise {
+  return e === "pullup" ? "pushup" : "pullup";
+}
+
+/** 그날 세션의 스텝 수 — 보통 10, 한 운동 5 */
+export function sessionStepCount(skip: WorkoutExercise | null): number {
+  return skip === null ? SETS_PER_EXERCISE * 2 : SETS_PER_EXERCISE;
+}
+
+/** 그날 세션의 스텝 — 보통은 supersetSteps 그대로, 한 운동이면 성한 운동 1~5세트 */
+export function sessionSteps(target: SetPair, skip: WorkoutExercise | null): WorkoutStep[] {
+  if (skip === null) return supersetSteps(target);
+  const ex = otherExercise(skip);
+  return Array.from({ length: SETS_PER_EXERCISE }, (_, k): WorkoutStep => ({ step: k, exercise: ex, setIndex: k, reps: target[ex][k] }));
+}
+
+/** 이 스텝의 ✓ 뒤에 휴식이 오는가 — 보통은 restFollowsStep, 한 운동이면 마지막 스텝을 뺀 모든 스텝 */
+export function restFollowsSessionStep(k: number, skip: WorkoutExercise | null): boolean {
+  if (skip === null) return restFollowsStep(k);
+  return Number.isInteger(k) && k >= 0 && k < SETS_PER_EXERCISE - 1;
+}
+
+/** 이 스텝이 휴식 뒤에 오는가 — 보통은 stepFollowsRest, 한 운동이면 [1,2,3,4] */
+export function stepFollowsSessionRest(k: number, skip: WorkoutExercise | null): boolean {
+  if (skip === null) return stepFollowsRest(k);
+  return Number.isInteger(k) && k > 0 && restFollowsSessionStep(k - 1, skip);
+}
+
+/** 휴식 끝 안내가 읽는 스텝 — 보통은 stepsAfterRest(4개), 한 운동이면 2~5세트(4개) */
+export function stepsAfterSessionRest(target: SetPair, skip: WorkoutExercise | null): WorkoutStep[] {
+  return sessionSteps(target, skip).filter((st) => stepFollowsSessionRest(st.step, skip));
+}
+
+/** 그날 실제로 하는 목표 — 쉬는 운동은 0으로(목표 합계·음성 총합). 보통이면 복사본 그대로. **빠진 몫을 성한 운동에 얹지 않는다** */
+export function activeTarget(target: SetPair, skip: WorkoutExercise | null): SetPair {
+  const zero = () => Array.from({ length: SETS_PER_EXERCISE }, () => 0);
+  return {
+    pullup: skip === "pullup" ? zero() : [...target.pullup],
+    pushup: skip === "pushup" ? zero() : [...target.pushup],
+  };
 }
 
 /** 실패 지점 형태 검사 — 입력 형태는 라우트 zod가 보장하므로 어긋나면 프로그래밍 오류(RangeError) */
@@ -653,13 +768,15 @@ function clampReps(reps: unknown, max: number): number {
  * - complete → 목표 그대로(복사본)
  * - fail → 실패 스텝 **이전**은 목표 그대로, 실패 세트는 입력 횟수(0..목표), 이후는 0
  */
-export function repsForEvent(target: SetPair, kind: WorkoutEventKind, failed: FailedAt | null): SetPair {
-  if (kind === "complete") return { pullup: [...target.pullup], pushup: [...target.pushup] };
+export function repsForEvent(target: SetPair, kind: WorkoutEventKind, failed: FailedAt | null, skip: WorkoutExercise | null = null): SetPair {
+  // 한 운동만 쉬는 날(§19-11) — 쉬는 운동은 0, 성한 운동만 같은 규칙(실패 세트 이전 목표·실패 세트 입력·이후 0)
+  if (kind === "complete") return activeTarget(target, skip);
   if (kind !== "fail") throw new RangeError(`알 수 없는 기록 종류: ${String(kind)}`);
   const f = assertFailedAt(failed);
-  const failStep = stepIndexOf(f.exercise, f.setIndex);
+  if (skip !== null && f.exercise === skip) throw new RangeError(`쉬는 운동(${skip})에서는 실패할 수 없다`);
+  const failStep = skip === null ? stepIndexOf(f.exercise, f.setIndex) : f.setIndex;
   const out: SetPair = { pullup: target.pullup.map(() => 0), pushup: target.pushup.map(() => 0) };
-  for (const s of supersetSteps(target)) {
+  for (const s of sessionSteps(target, skip)) {
     if (s.step < failStep) out[s.exercise][s.setIndex] = s.reps;
     else if (s.step === failStep) out[s.exercise][s.setIndex] = clampReps(f.reps, s.reps);
   }
@@ -748,25 +865,35 @@ export function isValidDurationSec(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= WORKOUT_DURATION_MAX_SEC;
 }
 
-/** 스텝 0..n−1 가운데 뒤에 휴식이 오는 스텝 수 — 휴식 규칙은 restFollowsStep 하나(완주 = 4) */
-function restsBefore(n: number): number {
+/** 스텝 0..n−1 가운데 뒤에 휴식이 오는 스텝 수 — 휴식 규칙은 restFollowsSessionStep 하나(완주 = 보통 4, 한 운동도 4) */
+function restsBefore(n: number, skip: WorkoutExercise | null = null): number {
   let count = 0;
-  for (let k = 0; k < n; k++) if (restFollowsStep(k)) count += 1;
+  for (let k = 0; k < n; k++) if (restFollowsSessionStep(k, skip)) count += 1;
   return count;
 }
+
+/** 사건의 쉰 운동 — 옛 모양(필드 없음)·형식 밖은 null(보통) */
+function skippedOf(e: { skipped?: unknown }): WorkoutExercise | null {
+  return e.skipped === "pullup" || e.skipped === "pushup" ? e.skipped : null;
+}
+
+/** 근사·멈춘 스텝 계산이 보는 사건 모양 — skipped는 선택(옛 모양·테스트 픽스처) */
+type EstimateEvent = Pick<WorkoutEvent, "kind" | "failed" | "reps"> & { skipped?: WorkoutExercise | null };
 
 /**
  * 사건이 멈춘 스텝(0..9) — fail이면 실패 지점의 스텝. 실패 지점이 없는 fail(손상 — 정규화가 exercise를 못 읽은 경우)은
  * reps가 있는 앞쪽 스텝 수로 본다(결정적 대체값 — 엔진이 쓴 사건에선 생기지 않는다). complete는 null(멈추지 않았다).
  */
-function failStepOf(e: Pick<WorkoutEvent, "kind" | "failed" | "reps">): number | null {
+function failStepOf(e: EstimateEvent): number | null {
   if (e.kind !== "fail") return null;
-  if (e.failed) return stepIndexOf(e.failed.exercise, e.failed.setIndex);
+  const skip = skippedOf(e);
+  if (e.failed) return skip === null ? stepIndexOf(e.failed.exercise, e.failed.setIndex) : e.failed.setIndex;
   let k = 0;
-  const total = SETS_PER_EXERCISE * 2;
+  const total = sessionStepCount(skip);
   while (k < total - 1) {
-    const exercise: WorkoutExercise = k % 2 === 0 ? "pullup" : "pushup";
-    if (!((e.reps[exercise]?.[Math.floor(k / 2)] ?? 0) > 0)) break;
+    const exercise: WorkoutExercise = skip !== null ? otherExercise(skip) : k % 2 === 0 ? "pullup" : "pushup";
+    const setIndex = skip !== null ? k : Math.floor(k / 2);
+    if (!((e.reps[exercise]?.[setIndex] ?? 0) > 0)) break;
     k += 1;
   }
   return k;
@@ -777,14 +904,17 @@ function failStepOf(e: Pick<WorkoutEvent, "kind" | "failed" | "reps">): number |
  * `Σ풀업 reps × 3 + Σ푸시업 reps × 2 + 수행 스텝 수 × 10 + 쉰 휴식 수 × 120`
  * - 수행 스텝 수: 완료 10, 실패는 실패 스텝 번호 + 1(멈춘 세트도 시도했다).
  * - 쉰 휴식 수: 완료 4, 실패는 실패 스텝 **앞**에서 restFollowsStep인 스텝 수(멈춘 세트 뒤엔 쉬지 않았다).
+ * - 한 운동만 쉰 사건(skipped, §19-11): 수행 스텝 수 완료 5(실패는 실패 세트 + 1), 쉰 휴식 수 완료 4(세트마다) — 쉰 운동 reps는 0이다.
  * 예(10/18RM): Day 1 완주 710초(≈12분), Day 23 완주 805초(≈13분). 2026-09-25 이전(스텝마다 쉬던 시기) 사건도 같은 식이다
  * — 해당 사건이 1건 이하라 규칙을 나누지 않았다.
  */
-export function estimateEventSec(e: Pick<WorkoutEvent, "kind" | "failed" | "reps">): number {
-  const totalSteps = SETS_PER_EXERCISE * 2;
+export function estimateEventSec(e: EstimateEvent): number {
+  // 한 운동만 쉰 사건(§19-11)은 스텝 5개·세트마다 휴식(완주 4번) — 스텝·휴식 규칙은 sessionStepCount·restFollowsSessionStep 하나
+  const skip = skippedOf(e);
+  const totalSteps = sessionStepCount(skip);
   const failStep = failStepOf(e);
   const stepsDone = failStep === null ? totalSteps : Math.min(totalSteps, failStep + 1);
-  const rests = restsBefore(failStep === null ? totalSteps : failStep);
+  const rests = restsBefore(failStep === null ? totalSteps : failStep, skip);
   const repSum = (arr: readonly number[] | undefined) =>
     (arr ?? []).reduce((a, x) => a + (typeof x === "number" && Number.isFinite(x) && x > 0 ? x : 0), 0);
   return (
@@ -861,6 +991,7 @@ export function workoutInjuryLog(cycles: readonly WorkoutCycleRecord[], todayKst
         endDate,
         days: Number.isFinite(span) ? Math.max(1, span + 1) : 1,
         note: r.note,
+        scope: scopeOf(r),
         index,
       });
     });
@@ -967,6 +1098,50 @@ function readToday(cycle: WorkoutCycleLike, todayKst: string): string {
 // 부상 휴식 (§19-10) — 사건이 아니다. 재생·슬롯·운동일 규칙은 그대로 두고, "열린 부상 휴식이 오늘 걸려 있는가"만 먼저 본다.
 // ---------------------------------------------------------------------------
 
+/** 부상 휴식 항목의 범위 — 옛 모양(필드 없음)·형식 밖은 "all"(§19-11 정규화와 같은 기본값). 던지지 않는다 */
+function scopeOf(r: { scope?: unknown }): InjuryScope {
+  return r.scope === "pullup" || r.scope === "pushup" ? r.scope : "all";
+}
+
+/** 그날(date)의 범위 — 범위를 바꾸기 전 구간(earlierScopes)에 들면 그 범위, 아니면 지금 범위(§19-11). 💪 지킨 날 계산용 */
+function scopeOnDay(r: WorkoutInjuryRest, date: string): InjuryScope {
+  for (const span of r.earlierScopes ?? []) if (date <= span.until) return scopeOf(span);
+  return scopeOf(r);
+}
+
+/** date에 **전부 쉬는**(scope "all") 열린 부상 휴식 — §19-10의 injury 상태·기록 거절·미리보기 없음은 이것만 본다 */
+function fullInjuryOn(cycle: WorkoutCycleLike, date: string): WorkoutInjuryRest | null {
+  const r = openInjuryOn(cycle, date);
+  return r && scopeOf(r) === "all" ? r : null;
+}
+
+/**
+ * date에 쉬는 운동(§19-11) — 열린 부상 휴식(시작일 ≤ date)의 범위가 pullup/pushup이면 그 운동, 아니면 null(보통 또는 전부 쉼).
+ * decideLog가 사건의 skipped로 찍고, 스냅샷 partialRest·화면의 세션 모드가 같은 값을 본다. 던지지 않는다.
+ */
+export function skipOn(cycle: WorkoutCycleLike, date: string): WorkoutExercise | null {
+  const r = openInjuryOn(cycle, date);
+  if (!r) return null;
+  const scope = scopeOf(r);
+  return scope === "all" ? null : scope;
+}
+
+/** 열린 부상 휴식 시작 뒤(그날 포함) 한 운동만 쉰 사건 — 마지막 것(없으면 null) */
+function lastSkippedSince(cycle: Pick<WorkoutCycleRecord, "events">, since: string): WorkoutEvent | null {
+  let found: WorkoutEvent | null = null;
+  for (const e of cycle.events) if (isUsableEvent(e) && skippedOf(e) !== null && e.date >= since) found = e;
+  return found;
+}
+
+/**
+ * 열린 부상 휴식에서 "이어서 하기"로 복귀할 수 있는가(§19-11 4) — 열린 것이 있고, 그 시작 뒤 skipped 사건이 **없을 때만**.
+ * 쉬는 동안 Day가 올라갔으면 다친 운동은 RM 재측정(새 사이클)으로만 돌아온다. decideInjury(end)와 화면 복귀 패널이 같은 정의.
+ */
+export function canResumeInjury(cycle: Pick<WorkoutCycleRecord, "events"> & { injuryRests?: readonly WorkoutInjuryRest[] }): boolean {
+  const open = openInjuryOf(cycle);
+  return open !== null && lastSkippedSince(cycle, open.startDate) === null;
+}
+
 /** date에 걸려 있는 **열린** 부상 휴식 — 마지막 항목이 열려 있고 시작일 ≤ date일 때만(시계 어긋남으로 미래 시작이면 없는 것). 던지지 않는다 */
 function openInjuryOn(cycle: WorkoutCycleLike, date: string): WorkoutInjuryRest | null {
   const rests = cycle.injuryRests ?? [];
@@ -976,7 +1151,7 @@ function openInjuryOn(cycle: WorkoutCycleLike, date: string): WorkoutInjuryRest 
 }
 
 /** 열린 부상 휴식이 있는가(시작일과 무관) — 판정 함수용 */
-function openInjuryOf(cycle: Pick<WorkoutCycleRecord, "injuryRests">): WorkoutInjuryRest | null {
+function openInjuryOf(cycle: { injuryRests?: readonly WorkoutInjuryRest[] }): WorkoutInjuryRest | null {
   const rests = cycle.injuryRests ?? [];
   const last = rests[rests.length - 1];
   return last && last.endDate === null ? last : null;
@@ -1022,6 +1197,22 @@ export function canStartInjury(cycle: Pick<WorkoutCycleRecord, "status"> & { inj
   return diffDateStrings(last.endDate, todayKst) > 0;
 }
 
+/**
+ * 범위를 오늘 바꿀 때의 earlierScopes — 지금 범위가 어제까지 한 날이라도 이어졌으면 `{ until: 어제, scope: 지금 범위 }`를 더한다
+ * (앞 구간과 범위가 같으면 그 구간을 늘린다). 오늘 시작했거나 오늘 이미 바꿨으면 그대로(그날은 마지막 범위만 남는다).
+ */
+function withEarlierScope(open: WorkoutInjuryRest, todayKst: string): InjuryScopeSpan[] {
+  const spans = [...(open.earlierScopes ?? [])];
+  const yesterday = shiftDateString(todayKst, -1);
+  const from = spans.length > 0 ? shiftDateString(spans[spans.length - 1].until, 1) : open.startDate;
+  if (!(yesterday >= from)) return spans;
+  const cur = scopeOf(open);
+  const last = spans[spans.length - 1];
+  if (last && last.scope === cur) spans[spans.length - 1] = { until: yesterday, scope: cur };
+  else spans.push({ until: yesterday, scope: cur });
+  return spans;
+}
+
 /** 부상 휴식 메모 — 문자열이 아니면 null, trim 후 빈 값 null, INJURY_NOTE_MAX자(코드 포인트)까지. 판정·정규화가 같이 쓴다 */
 export function normalizeInjuryNote(v: unknown): string | null {
   if (typeof v !== "string") return null;
@@ -1033,7 +1224,7 @@ export function normalizeInjuryNote(v: unknown): string | null {
 /** 가상의 성공 사건 — upcoming 시뮬레이션 전용(볼륨은 쓰지 않는다) */
 function virtualSuccess(date: string, day: number, targetDay: number): WorkoutEvent {
   const zeros = () => Array.from({ length: SETS_PER_EXERCISE }, () => 0);
-  return { date, at: "", kind: "complete", day, targetDay, failed: null, reps: { pullup: zeros(), pushup: zeros() }, durationSec: null };
+  return { date, at: "", kind: "complete", day, targetDay, failed: null, reps: { pullup: zeros(), pushup: zeros() }, durationSec: null, skipped: null };
 }
 
 /**
@@ -1047,8 +1238,8 @@ export function upcoming(cycle: WorkoutCycleLike, rawTodayKst: string, n: number
   if (!(n > 0)) return out;
   const todayKst = readToday(cycle, rawTodayKst);
   if (!isDateString(todayKst)) return out;
-  // 부상 휴식 중이면 복귀 날짜를 모른다 — 미리보기를 지어내지 않는다(§19-10)
-  if (openInjuryOn(cycle, todayKst)) return out;
+  // 부상 휴식(전부 쉼) 중이면 복귀 날짜를 모른다 — 미리보기를 지어내지 않는다(§19-10). 한 운동만 쉬면 일정은 보통과 같다(§19-11)
+  if (fullInjuryOn(cycle, todayKst)) return out;
   const events = [...cycle.events];
   const today = resolveDay(cycle.startDate, events, todayKst);
   if (today.kind === "workout") events.push(virtualSuccess(todayKst, today.day, today.targetDay));
@@ -1093,8 +1284,9 @@ function tomorrowOf(cycle: WorkoutCycleLike, todayKst: string): Upcoming {
  */
 export function todayStatus(cycle: WorkoutCycleLike, rawTodayKst: string): TodayStatus {
   const todayKst = readToday(cycle, rawTodayKst);
-  // 부상 휴식(§19-10)은 다른 판정보다 먼저 — 사다리는 멈춘 자리에서 기다린다(재생·슬롯은 건드리지 않는다)
-  const injury = openInjuryOn(cycle, todayKst);
+  // 부상 휴식(§19-10)은 다른 판정보다 먼저 — 사다리는 멈춘 자리에서 기다린다(재생·슬롯은 건드리지 않는다).
+  // 한 운동만 쉬면(§19-11) injury가 아니다 — 원래 상태 그대로(스냅샷 partialRest가 성한 운동만 하게 한다)
+  const injury = fullInjuryOn(cycle, todayKst);
   if (injury) {
     const resume = resumeOf(cycle.events);
     return {
@@ -1163,12 +1355,21 @@ export function snapshot(cycle: WorkoutCycleRecord, todayKst: string): CycleSnap
   const done = new Set(s.completedDays);
   // 시작 전·부상 휴식 중엔 ▶ 오늘 표시가 없다(§19-10 — 사다리가 멈췄다)
   const currentDay = today.kind === "not_started" || today.kind === "injury" ? null : today.displayDay;
+  const skippedDays = new Set(cycle.events.filter((e) => isUsableEvent(e) && skippedOf(e) !== null).map((e) => e.day));
   const plan: CyclePlanRow[] = buildPlan(cycle.base).map((row) => ({
     ...row,
     completed: done.has(row.day),
     fails: s.failsByDay[row.day] ?? 0,
     current: row.day === currentDay,
+    skipped: skippedDays.has(row.day),
   }));
+  const readDay = readToday(cycle, todayKst);
+  const partialScope = skipOn(cycle, readDay);
+  const open = openInjuryOf(cycle);
+  const partialRest: PartialRest | null =
+    partialScope !== null && open
+      ? { scope: partialScope, since: open.startDate, days: Math.max(1, diffDateStrings(open.startDate, readDay) + 1), note: open.note }
+      : null;
   const doneCount = s.completedDays.length;
   return {
     cycleId: cycle.id,
@@ -1189,6 +1390,9 @@ export function snapshot(cycle: WorkoutCycleRecord, todayKst: string): CycleSnap
     upcoming: upcoming(cycle, todayKst, SNAPSHOT_UPCOMING_DAYS),
     canStartInjury: canStartInjury(cycle, todayKst),
     injuryEndedToday: (cycle.injuryRests ?? []).at(-1)?.endDate === todayKst,
+    partialRest,
+    canResumeInjury: canResumeInjury(cycle),
+    injurySkippedExercise: open ? skippedOf(lastSkippedSince(cycle, open.startDate) ?? {}) : null,
   };
 }
 
@@ -1271,7 +1475,8 @@ function closedDayOf(cycle: Pick<WorkoutCycleRecord, "status" | "endedAt">): str
  *   재측정 안내(retestHint)를 따라 운동일에 RM을 다시 잰 날이 "건너뛴 날"로 스트릭을 끊으면 안 된다(§17-7).
  *   사건 0개로 닫힌 사이클(레거시 다중 활성 정리)은 루틴 밖이라 세지 않는다.
  * - 부상 휴식(§19-10): 각 구간의 [startDate, min(endDate ?? 오늘, 사이클이 닫힌 날, 오늘)] — 끝난 날(복귀한 날)도 포함.
- *   계획된 휴식과 같게 센다. 운동일을 건너뛴 날은 이 구간 밖이면 여전히 끊긴다.
+ *   계획된 휴식과 같게 센다. 운동일을 건너뛴 날은 이 구간 밖이면 여전히 끊긴다. 그날 범위(scopeOnDay)가 "all"인 날만 —
+ *   한 운동만 쉰 날(§19-11)은 보통 날처럼 사건·슬롯으로만 센다.
  * 한 날에 이유가 겹치면 사건 > 재측정 끝냄 > 부상 휴식 > 슬롯(라벨이 가장 구체적인 것을 보이게).
  */
 function keptDaysOfCycle(cycle: WorkoutCycleRecord, todayKst: string): Map<string, KeptReason> {
@@ -1301,8 +1506,10 @@ function keptDaysOfCycle(cycle: WorkoutCycleRecord, todayKst: string): Map<strin
     if (!isDateString(r.startDate)) continue;
     let end = r.endDate !== null && isDateString(r.endDate) && r.endDate < todayKst ? r.endDate : todayKst;
     if (closedDay !== null && closedDay < end) end = closedDay;
-    // 하루씩 — 구간은 길어야 몇 주라 충분하다. 부상 휴식은 슬롯만 덮고 사건·재측정 끝냄은 덮지 않는다
+    // 하루씩 — 구간은 길어야 몇 주라 충분하다. 부상 휴식은 슬롯만 덮고 사건·재측정 끝냄은 덮지 않는다.
+    // **전부 쉰 날만** 부상 휴식 날이다(§19-11 — 한 운동만 쉬는 날은 할 운동이 있으니 운동일엔 운동해야 지킨 날)
     for (let d = r.startDate, guard = 0; d <= end && guard < 4000; d = shiftDateString(d, 1), guard++) {
+      if (scopeOnDay(r, d) !== "all") continue;
       const cur = out.get(d);
       if (!cur || cur.kind === "slot") out.set(d, { kind: "injury" });
     }
@@ -1392,10 +1599,15 @@ export function decideLog(cycle: WorkoutCycleRecord, input: DecideLogInput): Dec
 
   if (cycle.status !== "active") return { status: "not_active" };
   if (cycle.rev !== input.expectedRev) return { status: "conflict" };
-  // 부상 휴식 중엔 기록을 받지 않는다(§19-10) — 화면이 낡았다(다른 탭에서 시작함 등)
-  if (openInjuryOn(cycle, input.todayKst)) return { status: "stale_state" };
+  // 부상 휴식(전부 쉼) 중엔 기록을 받지 않는다(§19-10) — 화면이 낡았다(다른 탭에서 시작함 등)
+  if (fullInjuryOn(cycle, input.todayKst)) return { status: "stale_state" };
+  // 한 운동만 쉬는 중(§19-11)이면 **서버가** 쉬는 운동을 정한다. 화면이 본 skip과 다르면 화면이 낡았다(범위를 바꾼 다른 탭 등)
+  const skip = skipOn(cycle, input.todayKst);
+  if ((input.skip ?? null) !== skip) return { status: "stale_state" };
   const core = resolveDay(cycle.startDate, cycle.events, input.todayKst);
   if (core.kind !== "workout" || core.day !== input.day || core.targetDay !== input.targetDay) return { status: "stale_state" };
+  // 쉬는 운동에서 실패할 수 없다 — 라우트 zod가 skip과 대조해 400으로 막는다(여기 오면 프로그래밍 오류)
+  if (failed !== null && skip !== null && failed.exercise === skip) throw new RangeError(`쉬는 운동(${skip})에서는 실패할 수 없다`);
 
   const target = targetFor(cycle.base, core.targetDay);
   const event: WorkoutEvent = {
@@ -1412,9 +1624,10 @@ export function decideLog(cycle: WorkoutCycleRecord, input: DecideLogInput): Dec
             setIndex: failed.setIndex,
             reps: typeof failed.reps === "number" && Number.isFinite(failed.reps) ? clampReps(failed.reps, target[failed.exercise][failed.setIndex]) : null,
           },
-    reps: repsForEvent(target, input.kind, failed),
+    reps: repsForEvent(target, input.kind, failed, skip),
     // 클라이언트 보고값 — 형식·범위(정수 0..WORKOUT_DURATION_MAX_SEC)만 본다. 밖이면 기록은 받고 소요시간만 null(§19-8)
     durationSec: isValidDurationSec(input.durationSec) ? input.durationSec : null,
+    skipped: skip,
   };
   const next = recordOf(cycle, { rev: cycle.rev + 1, events: [...cycle.events, event] });
   return { status: "ok", next, event };
@@ -1444,12 +1657,19 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
   assertNonEmpty(newId, "newId");
   const lead = diffDateStrings(input.todayKst, input.startDate);
   if (lead !== 0 && lead !== 1) throw new RangeError(`시작일은 오늘 또는 내일이어야 한다: ${input.startDate}`);
-  const rm: WorkoutRm = { pullup: input.rm.pullup, pushup: input.rm.pushup };
-  const base = makeBase(rm); // 유효하지 않은 RM이면 여기서 RangeError
+  makeBase({ pullup: input.rm.pullup, pushup: input.rm.pushup }); // 입력 RM 형태 검사 — 유효하지 않으면 여기서 RangeError
 
   const active = pickActiveWorkoutCycle(allCycles);
   const activeId = active?.id ?? null;
   if (activeId !== input.expectedActiveCycleId) return { status: "conflict", activeCycleId: activeId };
+
+  // 🩹 다친 운동은 계속 쉬기(§19-11 5) — 활성에 열린 **한 운동** 부상 휴식이 있을 때만. 다친 운동의 RM은 옛 사이클 rm(서버가 다시 정한다 —
+  // 다친 채 최대치 측정 금지). 열린 것이 없거나 "all"이면 carryInjury는 무시한다.
+  const openActive = active ? openInjuryOf(active) : null;
+  const carryScope = input.carryInjury === true && openActive && scopeOf(openActive) !== "all" ? (scopeOf(openActive) as WorkoutExercise) : null;
+  const rm: WorkoutRm = { pullup: input.rm.pullup, pushup: input.rm.pushup };
+  if (carryScope !== null && active) rm[carryScope] = rmOr(active.rm[carryScope], rm[carryScope]);
+  const base = makeBase(rm);
 
   // 닫을 때 열린 부상 휴식도 오늘로 닫는다(§19-10 — 시작일이 오늘이면 지운다). 사이클이 닫히면 복귀한 것이다.
   const close = (c: WorkoutCycleRecord) =>
@@ -1458,13 +1678,14 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
   const closedOthers = others.map(close);
 
   if (active && active.events.length === 0) {
-    // 제자리 교체는 같은 문서라 injuryRests를 유지하되, 열린 부상 휴식은 닫는다(§19-10 — RM을 다시 잰 것이 복귀다)
+    // 제자리 교체는 같은 문서라 injuryRests를 유지하되, 열린 부상 휴식은 닫는다(§19-10 — RM을 다시 잰 것이 복귀다).
+    // 다친 운동을 계속 쉬면(carry, §19-11) 같은 문서의 열린 부상 휴식이 그대로 이어진다 — 닫고 같은 날 다시 열면 겹친다.
     const record = recordOf(active, {
       rm,
       base,
       startDate: input.startDate,
       rev: active.rev + 1,
-      injuryRests: closeOpenInjury(active.injuryRests, input.todayKst),
+      injuryRests: carryScope !== null ? [...active.injuryRests] : closeOpenInjury(active.injuryRests, input.todayKst),
     });
     return {
       status: "ok",
@@ -1489,7 +1710,11 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
     endedAt: null,
     rev: 0,
     events: [],
-    injuryRests: [],
+    // 다친 운동을 계속 쉬면 같은 범위·메모의 부상 휴식을 오늘 날짜로 연다(이어 붙이기, §19-11 5) — 옛 것은 위 close가 오늘로 닫았다
+    injuryRests:
+      carryScope !== null && openActive
+        ? [{ startDate: input.todayKst, endDate: null, note: openActive.note, startedAt: input.nowIso, scope: carryScope, earlierScopes: [] }]
+        : [],
   };
   return {
     status: "ok",
@@ -1512,7 +1737,11 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
 export function decideInjury(input: DecideInjuryInput): DecideInjuryResult {
   assertDateString(input.todayKst, "todayKst");
   assertNonEmpty(input.nowIso, "nowIso");
-  if (input.action !== "start" && input.action !== "end") throw new RangeError(`알 수 없는 부상 휴식 동작: ${String(input.action)}`);
+  if (input.action !== "start" && input.action !== "end" && input.action !== "scope") {
+    throw new RangeError(`알 수 없는 부상 휴식 동작: ${String(input.action)}`);
+  }
+  const scope: InjuryScope = input.scope ?? "all";
+  if (scope !== "all" && scope !== "pullup" && scope !== "pushup") throw new RangeError(`알 수 없는 부상 휴식 범위: ${String(scope)}`);
   const cycle = input.record;
   if (cycle.status !== "active") return { status: "not_active" };
   if (cycle.rev !== input.expectedRev) return { status: "conflict" };
@@ -1526,12 +1755,27 @@ export function decideInjury(input: DecideInjuryInput): DecideInjuryResult {
       endDate: null,
       note: normalizeInjuryNote(input.note),
       startedAt: input.nowIso,
+      scope,
+      earlierScopes: [],
     };
     return { status: "ok", next: recordOf(cycle, { rev: cycle.rev + 1, injuryRests: [...rests, injury] }), injury, removed: false };
   }
 
   const open = openInjuryOf(cycle);
   if (!open) return { status: "stale_state" };
+
+  if (input.action === "scope") {
+    // 열린 항목의 범위만 바꾼다(§19-11 — 새 항목을 만들지 않는다). 같은 값이어도 ok(rev는 올린다).
+    // 지금 범위가 어제까지 이어졌으면 그 구간을 earlierScopes에 남긴다(지난 날의 💪 지킨 날이 소급해 바뀌지 않게 — SPEC §19-11 범위 이력).
+    // 같은 범위로 "바꾸기"는 이력을 늘리지 않는다(QA partial-rest_1 P3 — 중복 구간 방지).
+    const sameScope = scope === scopeOf(open);
+    const updated: WorkoutInjuryRest = { ...open, scope, earlierScopes: sameScope ? [...(open.earlierScopes ?? [])] : withEarlierScope(open, input.todayKst) };
+    const injuryRests = [...rests.slice(0, -1), updated];
+    return { status: "ok", next: recordOf(cycle, { rev: cycle.rev + 1, injuryRests }), injury: updated, removed: false };
+  }
+
+  // 이어서 하기는 쉬는 동안 skipped 사건이 없을 때만(§19-11 4 — 있으면 RM 다시 재기만). 화면 복귀 패널과 같은 정의(canResumeInjury)
+  if (!canResumeInjury(cycle)) return { status: "stale_state" };
   const injuryRests = closeOpenInjury(rests, input.todayKst);
   const removed = injuryRests.length < rests.length;
   return {
@@ -1610,6 +1854,8 @@ export function normalizeWorkoutEvent(raw: unknown): WorkoutEvent {
     // ⚠️ 새 필드는 여기에도 넣어야 한다 — 두 스토어가 쓰기 직전에 이 함수를 태우므로 빠뜨리면 값이 조용히 지워진다(§19-8).
     // 옛 사건(필드 없음)·범위 밖은 null(Firestore는 undefined를 거부한다). 소수는 추측하지 않고 null — 판정과 같은 검사.
     durationSec: isValidDurationSec(e.durationSec) ? e.durationSec : null,
+    // 한 운동만 쉰 기록(§19-11) — 옛 사건(필드 없음)·형식 밖은 null(보통 기록). 같은 함정: 빠뜨리면 쓰기 직전 정규화가 지운다
+    skipped: skippedOf(e),
   };
 }
 
@@ -1659,8 +1905,25 @@ function normalizeInjuryRests(v: unknown, cycleId: string): WorkoutInjuryRest[] 
       endDate,
       note: normalizeInjuryNote(o.note),
       startedAt: isZonedIsoTimestamp(o.startedAt) ? o.startedAt : EPOCH_ISO,
+      // §19-11 — 옛 항목(필드 없음)은 "all", 지난 범위 구간은 깨진 것(달력 밖·순서 어긋남·시작일 앞·끝난 날 이후)을 버린다
+      scope: scopeOf(o),
+      earlierScopes: normalizeEarlierScopes(o.earlierScopes, startDate, endDate),
     });
   });
+  return out;
+}
+
+/** 지난 범위 구간 정규화(§19-11) — until 오름차순·시작일 이상·끝난 날 미만만 남긴다(겹치거나 거꾸로면 버림). 던지지 않는다 */
+function normalizeEarlierScopes(v: unknown, startDate: string, endDate: string | null): InjuryScopeSpan[] {
+  if (!Array.isArray(v)) return [];
+  const out: InjuryScopeSpan[] = [];
+  for (const raw of v as unknown[]) {
+    const o = isObj(raw) ? raw : {};
+    if (!isDateString(o.until) || o.until < startDate || (endDate !== null && !(o.until < endDate))) continue;
+    const prev = out[out.length - 1];
+    if (prev && !(prev.until < o.until)) continue;
+    out.push({ until: o.until, scope: scopeOf(o) });
+  }
   return out;
 }
 

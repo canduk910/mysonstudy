@@ -32,6 +32,8 @@ const bodySchema = z.object({
   pushupRm: rm,
   start: z.enum(["today", "tomorrow"]),
   expectedActiveCycleId: z.string().min(1).max(128).nullable(),
+  // 🩹 다친 운동은 계속 쉬기(§19-11 5) — 서버가 받아들일지·다친 운동 RM을 정한다(엔진 decideStart). 빠진 요청(배포 전 번들)은 false.
+  carryInjury: z.boolean().default(false),
 });
 
 // 요청 계약(WorkoutCycleRequest, lib/workout-contract.ts)과 이 zod 스키마가 갈리면 tsc가 잡는다 — 양방향 대입 검사.
@@ -65,7 +67,7 @@ export async function POST(req: Request) {
       400,
     );
   }
-  const { pullupRm, pushupRm, start, expectedActiveCycleId } = parsed.data;
+  const { pullupRm, pushupRm, start, expectedActiveCycleId, carryInjury } = parsed.data;
 
   // "오늘"은 서버에서 한 번만 계산한다(Cloud Run은 UTC → lib/kst). 같은 순간에서 두 값을 뽑아 자정 경계에서도
   // 어긋나지 않게 하고, 트랜잭션이 재시도돼도 같은 값이 쓰이게 스토어에 그대로 넘긴다(§19-4).
@@ -79,6 +81,7 @@ export async function POST(req: Request) {
       rm: { pullup: pullupRm, pushup: pushupRm },
       startDate,
       expectedActiveCycleId,
+      carryInjury,
       todayKst,
       nowIso,
     });

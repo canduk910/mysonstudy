@@ -8,11 +8,14 @@
  * - RM은 정수 1~150(라우트 zod와 같은 범위 — RM_MIN·RM_MAX). 입력 중에는 문자열로 두고 제출 때만 숫자로 바꾼다.
  * - 경고("RM이 낮으면…")는 막지 않는다(§19-1).
  * - 시작일은 오늘/내일 둘 중 하나. 기본값은 부모가 정한다(처음 = 오늘, 재측정 = 내일 — 최대치 측정 당일 또 운동하지 않게).
+ * - 한 운동만 쉬는 중(§19-11): `injured`면 다친 운동 칸에 "아프지 않은 범위에서만", 성한 운동 칸에 "지금 RM 그대로 둬도 돼요"를 보인다.
+ *   `carry`가 있으면 체크 "🩹 풀업은 계속 쉬기"를 보이고, 켜면 다친 운동 RM 칸을 지금 RM으로 잠근다(새로 재지 않는다 — 다친 채 최대치 측정
+ *   금지). 서버도 그 RM을 옛 사이클 rm으로 다시 정한다(carryInjury).
  */
 
 import { useId, useState, type FormEvent } from "react";
-import { isValidRm, lowRmWarning, makeBase, RM_MAX, RM_MIN, setTotals, type WorkoutRm } from "@/lib/workout";
-import { formatShortDate, INJURY_RETEST_NOTE, ladderText } from "./workout-shared";
+import { isValidRm, lowRmWarning, makeBase, RM_MAX, RM_MIN, setTotals, type WorkoutExercise, type WorkoutRm } from "@/lib/workout";
+import { carryInjuryLabel, formatShortDate, INJURY_HEALTHY_RM_NOTE, INJURY_RETEST_NOTE, ladderText } from "./workout-shared";
 
 export type WorkoutRmFormMode = "setup" | "retest" | "remeasure";
 
@@ -20,6 +23,8 @@ export interface WorkoutRmFormValue {
   pullupRm: number;
   pushupRm: number;
   start: "today" | "tomorrow";
+  /** 🩹 다친 운동은 계속 쉬기(§19-11 5) — 체크가 없으면 false */
+  carryInjury: boolean;
 }
 
 /** 입력 문자열 → RM(정수 1~150) 또는 null */
@@ -40,6 +45,8 @@ export default function WorkoutRmForm({
   submitLabel,
   danger = false,
   injury = false,
+  injured = null,
+  carry = null,
   onSubmit,
   onCancel,
 }: {
@@ -56,6 +63,10 @@ export default function WorkoutRmForm({
   danger?: boolean;
   /** 부상 휴식에서 복귀하며 재는가(§19-10) — 측정 안내에 "아프지 않은 범위에서만" 한 줄을 더한다 */
   injury?: boolean;
+  /** 한 운동만 쉬는 중의 다친 운동(§19-11 4) — 칸별 안내. null이면 칸별 안내 없음 */
+  injured?: WorkoutExercise | null;
+  /** 계속 쉬기 체크(§19-11 5) — 열린 한 운동 부상 휴식이 있을 때만. defaultOn: 재측정 화면은 켬, 복귀 패널은 끔 */
+  carry?: { exercise: WorkoutExercise; defaultOn: boolean } | null;
   onSubmit: (v: WorkoutRmFormValue) => void;
   onCancel?: () => void;
 }) {
@@ -64,9 +75,12 @@ export default function WorkoutRmForm({
   const [pushupRaw, setPushupRaw] = useState(String(initialRm.pushup));
   const [start, setStart] = useState<"today" | "tomorrow">(defaultStart);
   const [touched, setTouched] = useState(false);
+  const [carryOn, setCarryOn] = useState(carry?.defaultOn ?? false);
+  /** 잠긴 칸(계속 쉬기 켬) — 그 운동은 지금 RM 그대로 */
+  const locked: WorkoutExercise | null = carry && carryOn ? carry.exercise : null;
 
-  const pullup = parseRm(pullupRaw);
-  const pushup = parseRm(pushupRaw);
+  const pullup = locked === "pullup" ? initialRm.pullup : parseRm(pullupRaw);
+  const pushup = locked === "pushup" ? initialRm.pushup : parseRm(pushupRaw);
   const rm: WorkoutRm | null = pullup !== null && pushup !== null ? { pullup, pushup } : null;
   const base = rm ? makeBase(rm) : null;
   const totals = base ? setTotals(base) : null;
@@ -76,10 +90,17 @@ export default function WorkoutRmForm({
     e.preventDefault();
     setTouched(true);
     if (!rm || disabled) return;
-    onSubmit({ pullupRm: rm.pullup, pushupRm: rm.pushup, start });
+    onSubmit({ pullupRm: rm.pullup, pushupRm: rm.pushup, start, carryInjury: locked !== null });
   }
 
   const rangeHint = `${RM_MIN}~${RM_MAX} 사이 정수로 적어 주세요.`;
+
+  /** 칸별 안내(§19-11) — 잠긴 다친 운동 / 다친 운동(아프지 않은 범위) / 성한 운동(지금 RM 그대로 둬도 됨) */
+  const fieldNote = (ex: WorkoutExercise) => {
+    if (locked === ex) return <p className="t-caption mt-1">🩹 쉬는 동안은 지금 RM 그대로 — 새로 재지 않아요</p>;
+    if (injured === null) return null;
+    return <p className="t-caption mt-1">{ex === injured ? `🩹 ${INJURY_RETEST_NOTE}` : INJURY_HEALTHY_RM_NOTE}</p>;
+  };
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-4" noValidate>
@@ -95,6 +116,22 @@ export default function WorkoutRmForm({
         </p>
       )}
 
+      {carry && (
+        <label className="u-box flex items-start gap-2">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={carryOn}
+            disabled={disabled}
+            onChange={(e) => setCarryOn(e.target.checked)}
+          />
+          <span className="t-question-ko text-ink">
+            {carryInjuryLabel(carry.exercise)}
+            <span className="t-caption block">켜면 그 운동 RM은 지금 그대로 두고, 새 사이클에서도 성한 운동만 해요.</span>
+          </span>
+        </label>
+      )}
+
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label htmlFor={`${uid}-pullup`} className="u-label">
@@ -108,12 +145,13 @@ export default function WorkoutRmForm({
             min={RM_MIN}
             max={RM_MAX}
             step={1}
-            value={pullupRaw}
-            disabled={disabled}
+            value={locked === "pullup" ? String(initialRm.pullup) : pullupRaw}
+            disabled={disabled || locked === "pullup"}
             onChange={(e) => setPullupRaw(e.target.value)}
             onBlur={() => setTouched(true)}
             aria-invalid={touched && pullup === null}
           />
+          {fieldNote("pullup")}
         </div>
         <div>
           <label htmlFor={`${uid}-pushup`} className="u-label">
@@ -127,12 +165,13 @@ export default function WorkoutRmForm({
             min={RM_MIN}
             max={RM_MAX}
             step={1}
-            value={pushupRaw}
-            disabled={disabled}
+            value={locked === "pushup" ? String(initialRm.pushup) : pushupRaw}
+            disabled={disabled || locked === "pushup"}
             onChange={(e) => setPushupRaw(e.target.value)}
             onBlur={() => setTouched(true)}
             aria-invalid={touched && pushup === null}
           />
+          {fieldNote("pushup")}
         </div>
       </div>
       {touched && !rm && (

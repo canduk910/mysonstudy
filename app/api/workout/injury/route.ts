@@ -1,5 +1,5 @@
 /**
- * POST /api/workout/injury — 부상 휴식 시작·복귀(이어서 하기) (SPEC §19-10) — AI 없음(OPENAI_API_KEY 무관).
+ * POST /api/workout/injury — 부상 휴식 시작·복귀(이어서 하기)·범위 바꾸기 (SPEC §19-10·§19-11) — AI 없음(OPENAI_API_KEY 무관).
  *
  * 부상 휴식은 사건이 아니다 — 사다리(재생·진행률·볼륨)는 멈춘 자리에서 기다리고, 그동안 💪 지킨 날은 계획된 휴식처럼 이어진다.
  * 판정은 순수 함수 `decideInjury`(lib/workout.ts)가, 판정·쓰기의 원자 단위는 스토어(`setWorkoutInjury` — 파일 mutate /
@@ -28,7 +28,10 @@ const bodySchema = z.object({
     .max(128)
     .refine((s) => !s.includes("/"), "사이클 id 형식이 아니에요"),
   expectedRev: z.number().int().min(0).max(1_000_000),
-  action: z.enum(["start", "end"]),
+  action: z.enum(["start", "end", "scope"]),
+  // 쉬는 운동(§19-11) — start·scope에서 쓰고 end는 무시. 필드가 빠진 요청(배포 전 번들을 든 채 열린 폰 화면)은 "all"(§19-10 그대로)로
+  // 채운다 — `.default`라 결과 타입은 여전히 필수 enum이고 아래 양방향 검사가 계약과 묶는다. `.nullish()` 금지.
+  scope: z.enum(["all", "pullup", "pushup"]).default("all"),
   // 선택 메모 — trim 후 40자까지, 빈 문자열은 null(§19-10). `.nullish()` 금지 — undefined가 Firestore로 샌다(§19-5).
   note: z
     .string()
@@ -68,7 +71,7 @@ export async function POST(req: Request) {
       400,
     );
   }
-  const { cycleId, expectedRev, action, note } = parsed.data;
+  const { cycleId, expectedRev, action, note, scope } = parsed.data;
 
   // "오늘"은 서버에서 한 번만 계산해 스토어에 넘긴다(§19-4 — 트랜잭션이 재시도돼도 같은 날짜·시각으로 판정).
   const now = new Date();
@@ -80,6 +83,7 @@ export async function POST(req: Request) {
       action,
       expectedRev,
       note: action === "start" ? note : null,
+      scope,
       todayKst,
       nowIso,
     });
@@ -105,7 +109,9 @@ export async function POST(req: Request) {
             messageKo:
               action === "start"
                 ? "이미 부상 휴식 중이거나 오늘은 다시 시작할 수 없어요. 최신 상태로 새로 고칠게요."
-                : "진행 중인 부상 휴식이 없어요. 최신 상태로 새로 고칠게요.",
+                : action === "scope"
+                  ? "진행 중인 부상 휴식이 없어요. 최신 상태로 새로 고칠게요."
+                  : "진행 중인 부상 휴식이 없거나, 쉬는 동안 기록이 있어 RM 다시 재기로만 복귀할 수 있어요. 최신 상태로 새로 고칠게요.",
           },
           409,
         );

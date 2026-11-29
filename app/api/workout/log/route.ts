@@ -7,7 +7,9 @@
  * 상한(WORKOUT_DURATION_MAX_SEC) 초과는 엔진 decideLog가 기록은 받되 소요시간만 null로 싣는다(400으로 기록을 잃지 않게).
  * `expectedRev`로 다른 탭·연타를 가른다. 판정·쓰기는 스토어가 한 원자 단위로 한다. 기록(append)은 prod-guard 대상이 아니다.
  *
- * - 200 { ok:true, cycleId, rev, event } — event.durationSec = 보낸 값(범위 밖이면 null)
+ * `skip`(§19-11)도 대조용이다 — 서버가 정한 쉬는 운동과 다르면 409 stale_state, 사건의 skipped는 서버가 찍는다. 쉬는 운동에서의 실패는 400.
+ *
+ * - 200 { ok:true, cycleId, rev, event } — event.durationSec = 보낸 값(범위 밖이면 null), event.skipped = 서버 판정
  * - 400 invalid_input / 404 not_found / 409 conflict·stale_state·not_active / 500 save_failed
  */
 
@@ -39,9 +41,13 @@ const common = {
   // 며칠째 열려 있는 폰 화면(version-watch는 자동 새로고침을 하지 않는다)이 세션 끝에 보낸 기록이 400으로 날아가면 안 된다 —
   // 그 화면은 어차피 잴 수 없었으니 null(근사)이 맞는 값이다. 새 화면은 계약 타입으로 항상 싣는다.
   durationSec: z.number().int().min(0).nullable().default(null),
+  // 화면이 본 쉬는 운동(§19-11) — 대조용(사건의 skipped는 서버가 정한다). 빠진 요청(배포 전 번들)은 null(보통)로 채운다 — 한 운동만
+  // 쉬는 중이면 서버 값과 달라 409로 새로 고치게 된다(옛 화면은 두 운동을 다 보이고 있다). `.nullish()` 금지.
+  skip: z.enum(["pullup", "pushup"]).nullable().default(null),
 };
 
-const bodySchema = z.discriminatedUnion("kind", [
+const bodySchema = z
+  .discriminatedUnion("kind", [
   z.object({ ...common, kind: z.literal("complete"), failed: z.null() }),
   z.object({
     ...common,
@@ -54,7 +60,12 @@ const bodySchema = z.discriminatedUnion("kind", [
       reps: z.number().int().min(0).max(500).nullable(),
     }),
   }),
-]);
+])
+  // 쉬는 운동에서는 실패할 수 없다(§19-11 — 400). 서버의 쉬는 운동이 skip과 다르면 엔진이 409로 거절한다(그다음에 이 조합은 생기지 않는다)
+  .refine((b) => !(b.kind === "fail" && b.skip !== null && b.failed.exercise === b.skip), {
+    message: "쉬는 운동에서는 실패를 기록할 수 없어요",
+    path: ["failed", "exercise"],
+  });
 
 // 요청 계약(WorkoutLogRequest, lib/workout-contract.ts)과 이 zod 스키마가 갈리면 tsc가 잡는다 — 양방향 대입 검사.
 // 화면은 계약 타입으로 보내고 라우트는 zod로 받는다. 한쪽만 필드명을 바꾸면 런타임 400이 되므로 컴파일 때 묶어 둔다.
@@ -87,7 +98,7 @@ export async function POST(req: Request) {
       400,
     );
   }
-  const { cycleId: id, expectedRev, kind, day, targetDay, failed, durationSec } = parsed.data;
+  const { cycleId: id, expectedRev, kind, day, targetDay, failed, durationSec, skip } = parsed.data;
 
   // "오늘"은 서버에서 한 번만 계산해 스토어에 넘긴다(§19-4 — 트랜잭션이 재시도돼도 같은 날짜·시각으로 판정).
   const now = new Date();
@@ -95,7 +106,7 @@ export async function POST(req: Request) {
   const todayKst = kstTodayString(now);
 
   try {
-    const result = await store.logWorkoutEvent(id, { expectedRev, kind, day, targetDay, failed, durationSec, todayKst, nowIso });
+    const result = await store.logWorkoutEvent(id, { expectedRev, kind, day, targetDay, failed, durationSec, skip, todayKst, nowIso });
     switch (result.status) {
       case "ok": {
         const { record } = result;
