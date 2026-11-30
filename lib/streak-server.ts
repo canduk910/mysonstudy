@@ -16,6 +16,8 @@
  *   APPA_BOTH_FROM(2026-10-10)부터는 어학·운동 **둘 다** 해야 켜지고, 그 전 날짜는 옛 규칙(둘 중 하나) 그대로다.
  *   `appaLanguage`·`appaWorkout`은 호환용으로 계속 낸다(화면은 칸으로 그리지 않는다). 배지는 아빠 하나(`appa`).
  * 새 레코드 없이 기존 기록에서 파생(§17-5) — 전체를 읽어 메모리에서 접는다(복합 인덱스 회피).
+ * 2026-11-30(§17-12): `recent` — 최근 7일 칸·날짜별 이유·어제 한 줄. 판정은 그대로, 한 판을 모으는 자리(createRunTally)에서 종류별 개수를
+ *   같이 모아 설명만 더한다(추가 읽기 없음). 상세 조립이 던지면 `recent`만 빠진다.
  * 캐시 헤더·PIN 게이트는 라우트(app/api/streak/route.ts) 몫.
  */
 
@@ -47,11 +49,12 @@ import {
   toeicStreakSessions,
   type ToeicQuizLabelNames,
 } from "@/lib/toeic-streak";
-import { isWorkoutRestLabel, workoutKeptDays, workoutStreakTodayLabel } from "@/lib/workout";
-import { reviewFullDays, reviewStreakSessions, reviewTodayLabel, type ReviewArea, type ReviewScheduleRecord } from "@/lib/review-schedule";
-import { APPA_BOTH_FROM, STREAK_V2_FROM, badgesOf, kstWeekDays, weekCells, type WeekCell } from "@/lib/streak-v2";
+import { isWorkoutRestLabel, workoutKeptDayLabels, workoutKeptDays, workoutStreakTodayLabel } from "@/lib/workout";
+import { reviewDays, reviewFullDays, reviewStreakSessions, reviewTodayLabel, type ReviewArea, type ReviewScheduleRecord } from "@/lib/review-schedule";
+import { APPA_BOTH_FROM, STREAK_V2_FROM, appaRepairHintOf, badgesOf, kstWeekDays, repairHintText, weekCells, type WeekCell } from "@/lib/streak-v2";
+import { buildRecentPerson, createRunTally, recentDays, type RunTally } from "@/lib/streak-recent";
 import { addDays, addRuns, isFullAttempt, isFullFrameDrill, isFullMomLessonRecord, isFullQuiz, isFullTalk } from "@/lib/streak-v2-sources";
-import { appaPersonV2, appaTodayLabel, familyV2, personV2, trackV2, type TrackInput } from "@/lib/streak-v2-assemble";
+import { appaPersonV2, appaTodayLabel, familyV2, personV2, trackV2, type PersonV2, type TrackInput } from "@/lib/streak-v2-assemble";
 import { isCountedJaSpeakingAttempt, jaSpeakingStreakLabel, jaSpeakingStreakSessions } from "@/lib/ja-speaking-streak";
 import { isFullJaDailySession, jaDailyFullRunsOn, jaDailyStreakLabel, jaDailyStreakSessions } from "@/lib/ja-daily-streak";
 import type { JaDailySessionRecord } from "@/lib/ja-daily-contract";
@@ -142,6 +145,11 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
   ]);
   // 영역별로 가른다(트랙 분리 — 은우 영어 복습은 은우 트랙, 일본어 복습은 일본어 트랙, 토익 복습은 영어 트랙)
   const reviewsOf = (area: ReviewArea) => (reviewSchedules ?? []).filter((r) => r.area === area);
+  /** 복습 한 판 — 그날 +1. 복습은 했지만 한 판이 아닌 날은 "시작만 한 것"(§17-12) */
+  const addReview = (tally: RunTally, label: string, schedules: readonly ReviewScheduleRecord[]) => {
+    const full = reviewFullDays(schedules);
+    tally.add(label, (m) => addDays(m, full), (m) => addDays(m, [...reviewDays(schedules)].filter((d) => !full.has(d))));
+  };
 
   // ── 은우: 영어 단어 시험 + 자유대화(은우 발화 ≥ 1 = 답한 문항, 같은 연속 판정 코어 — §17-9) ──
   // 아빠 트랙(일본어·영어·운동) 기록은 여기 섞지 않는다. 대화를 못 읽었으면 talks = [](단어장 시험만).
@@ -210,6 +218,8 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
   /** 영어 트랙의 세션(어학 트랙 합집합용). 토익 기록을 못 읽으면 토익 복습만 남긴다(복습 일정은 따로 읽었다) */
   let enSessions: StreakSession[] = reviewStreakSessions(reviewsOf("toeic"));
   let enLatestToday: string | null = null;
+  /** 토익 계산이 던져 아래에서 토익 날짜를 뺐다 — 아빠 기록을 다 안다고 말하지 않는다(§17-12 known) */
+  let enFailed = false;
   if (toeicQuizzes && toeicAttempts) {
     try {
       const frameDrills = toeicFrameDrills ?? [];
@@ -238,6 +248,7 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
       }
     } catch (err) {
       console.error("[streak] 영어 스트릭 계산 실패 — 영어 트랙만 중립값으로 보낸다", err);
+      enFailed = true;
       appaEnglish = NEUTRAL_STREAK;
       enSessions = reviewStreakSessions(reviewsOf("toeic"));
       enLatestToday = null;
@@ -270,16 +281,16 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
   // 블록이 하나도 없으면(영역을 아직 안 열었음) 엄마는 null — 헤드라인·보드에서 칸이 나타나지 않는다.
   // 레슨 한 판 = 끝냈고 체크 ≥ 1(isFullMomLessonRecord) — 지금 계획과 대조하지 않는다(내용을 다시 가져와도 지난 🔥가 소급해 바뀌지 않게).
   let momT: TrackInput | null = null;
+  const momTally = createRunTally(); // 엄마 한 판 — 판정 맵(runs)과 종류별 개수를 같이 모은다(§17-12)
   let momLabel: string | null = null;
   if (momHasContent === true && momLessons && momTests) {
     try {
       const doneLessons = momLessons.filter(isFullMomLessonRecord);
       const doneTests = momTests.filter(isFullMomTest);
-      const runs = new Map<string, number>();
-      addRuns(runs, doneLessons.map((l) => l.startedAt));
-      addRuns(runs, doneTests.map((t) => t.startedAt));
-      addDays(runs, reviewFullDays(reviewsOf("mom")));
-      momT = { legacyDays: new Set<string>(), runs };
+      momTally.add("레슨", (m) => addRuns(m, doneLessons.map((l) => l.startedAt)), (m) => addRuns(m, momLessons.filter((l) => !isFullMomLessonRecord(l)).map((l) => l.startedAt)));
+      momTally.add("주간 테스트", (m) => addRuns(m, doneTests.map((t) => t.startedAt)), (m) => addRuns(m, momTests.filter((t) => !isFullMomTest(t)).map((t) => t.startedAt)));
+      addReview(momTally, "복습", reviewsOf("mom"));
+      momT = { legacyDays: new Set<string>(), runs: momTally.runs };
       // 라벨 = 오늘 끝낸 레슨·테스트 중 가장 늦게 시작한 것(같은 시각이면 레슨), 둘 다 없으면 오늘의 복습
       const weekKo = momStreakWeekKo; // 실제 복습 주(8·16·…)·가상 복습 주 → "복습 주"
       const lessonWeek = (rec: MomLessonRecord): number | null => {
@@ -309,54 +320,57 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
   // 카드·만회는 사람 단위로 한 번 정하고(아빠 = appaPersonV2 — APPA_BOTH_FROM부터 어학·운동 둘 다) 트랙 연속에 그대로 적용한다. 헤드라인 info를 v2로 덮는다.
   // `appa`·`appaEnglish`(호환 필드)는 legacy 계산 그대로 둔다 — 헤드라인은 더 이상 읽지 않는다.
   const buildV2 = () => {
-    const runs = (fill: (m: Map<string, number>) => void) => {
-      const m = new Map<string, number>();
-      fill(m);
-      return m;
-    };
+    // 한 판을 모으는 자리 — runs(판정)와 종류별 개수(§17-12 설명)를 한 번에. runs는 종류별 합이라 어긋나지 않는다
+    const eunwooTally = createRunTally();
+    eunwooTally.add("단어장 시험", (m) => addRuns(m, vocab.filter(isFullQuiz).map((q) => q.startedAt)), (m) => addRuns(m, vocab.filter((q) => !isFullQuiz(q)).map((q) => q.startedAt)));
+    eunwooTally.add("자유대화", (m) => addRuns(m, talks.filter(isFullTalk).map((t) => t.startedAt)), (m) => addRuns(m, talks.filter((t) => !isFullTalk(t)).map((t) => t.startedAt)));
+    addReview(eunwooTally, "복습", reviewsOf("english"));
     const eunwooT: TrackInput = {
       legacyDays: streakDays([...vocab, ...talkStreakSessions(talks), ...reviewStreakSessions(reviewsOf("english"))]),
-      runs: runs((m) => {
-        addRuns(m, vocab.filter(isFullQuiz).map((q) => q.startedAt));
-        addRuns(m, talks.filter(isFullTalk).map((t) => t.startedAt));
-        addDays(m, reviewFullDays(reviewsOf("english")));
-      }),
+      runs: eunwooTally.runs,
     };
-    const langT: TrackInput = {
-      legacyDays: langDays,
-      runs: runs((m) => {
-        addRuns(m, [...jaVocab, ...jaKanji].filter(isFullQuiz).map((q) => q.startedAt));
-        // 🎙️ 일본어 말하기 한 판 = 토익 응시와 같은 isFullAttempt(끝까지 + 범위 전부 녹음, §15-11-2). 이상한 기록 하나가 라우트를 죽이지 않게 따로 감싼다
-        try {
-          addRuns(m, jaSpeak.filter(isFullAttempt).map((a) => a.startedAt));
-        } catch (err) {
-          console.error("[streak] v2 일본어 말하기 판정 실패 — 그것만 빼고 계산한다", err);
-        }
-        // 🗓️ 오늘의 일본어 한 판 = 끝낸 회차(replay 포함) 중 done 칸 ≥ 1(ja-daily 설계 §7). 이상한 기록 하나가 라우트를 죽이지 않게 따로 감싼다
-        try {
-          addRuns(m, jaDaily.filter(isFullJaDailySession).map((r) => r.startedAt));
-        } catch (err) {
-          console.error("[streak] v2 오늘의 일본어 판정 실패 — 그것만 빼고 계산한다", err);
-        }
-        addDays(m, reviewFullDays(reviewsOf("japanese")));
-        addDays(m, reviewFullDays(reviewsOf("toeic")));
-        // 토익 기록 하나가 이상해도 라우트 전체가 500이 되지 않게 — 토익 한 판만 빼고 계산한다(읽기 실패와 같은 원칙)
-        try {
-          if (toeicQuizzes) addRuns(m, toeicQuizzes.filter(isFullQuiz).map((q) => q.startedAt));
-          if (toeicAttempts) addRuns(m, toeicAttempts.filter(isFullAttempt).map((a) => a.startedAt));
-          if (toeicFrameDrills) addRuns(m, toeicFrameDrills.filter(isFullFrameDrill).map((d) => d.startedAt));
-        } catch (err) {
-          console.error("[streak] v2 토익 판정 실패 — 토익 한 판만 빼고 계산한다", err);
-        }
-      }),
-    };
+    const langTally = createRunTally();
+    /** 어학 한 판 판정이 하나라도 던졌다 — 그 트랙을 다 안다고 말하지 않는다(§17-12 unknown) */
+    let langFailed = false;
+    langTally.add("일본어 단어 시험", (m) => addRuns(m, jaVocab.filter(isFullQuiz).map((q) => q.startedAt)), (m) => addRuns(m, jaVocab.filter((q) => !isFullQuiz(q)).map((q) => q.startedAt)));
+    langTally.add("한자 시험", (m) => addRuns(m, jaKanji.filter(isFullQuiz).map((q) => q.startedAt)), (m) => addRuns(m, jaKanji.filter((q) => !isFullQuiz(q)).map((q) => q.startedAt)));
+    // 🎙️ 일본어 말하기 한 판 = 토익 응시와 같은 isFullAttempt(끝까지 + 범위 전부 녹음, §15-11-2). 이상한 기록 하나가 라우트를 죽이지 않게 따로 감싼다
+    try {
+      langTally.add("일본어 말하기", (m) => addRuns(m, jaSpeak.filter(isFullAttempt).map((a) => a.startedAt)), (m) => addRuns(m, jaSpeak.filter((a) => !isFullAttempt(a)).map((a) => a.startedAt)));
+    } catch (err) {
+      langFailed = true;
+      console.error("[streak] v2 일본어 말하기 판정 실패 — 그것만 빼고 계산한다", err);
+    }
+    // 🗓️ 오늘의 일본어 한 판 = 끝낸 회차(replay 포함) 중 done 칸 ≥ 1(ja-daily 설계 §7). 이상한 기록 하나가 라우트를 죽이지 않게 따로 감싼다
+    try {
+      langTally.add("오늘의 일본어", (m) => addRuns(m, jaDaily.filter(isFullJaDailySession).map((r) => r.startedAt)), (m) => addRuns(m, jaDaily.filter((r) => !isFullJaDailySession(r)).map((r) => r.startedAt)));
+    } catch (err) {
+      langFailed = true;
+      console.error("[streak] v2 오늘의 일본어 판정 실패 — 그것만 빼고 계산한다", err);
+    }
+    addReview(langTally, "일본어 복습", reviewsOf("japanese"));
+    addReview(langTally, "토익 복습", reviewsOf("toeic"));
+    // 토익 기록 하나가 이상해도 라우트 전체가 500이 되지 않게 — 토익 한 판만 빼고 계산한다(읽기 실패와 같은 원칙)
+    try {
+      if (toeicQuizzes) langTally.add("토익 시험", (m) => addRuns(m, toeicQuizzes.filter(isFullQuiz).map((q) => q.startedAt)), (m) => addRuns(m, toeicQuizzes.filter((q) => !isFullQuiz(q)).map((q) => q.startedAt)));
+      if (toeicAttempts) langTally.add("토익 모의고사", (m) => addRuns(m, toeicAttempts.filter(isFullAttempt).map((a) => a.startedAt)), (m) => addRuns(m, toeicAttempts.filter((a) => !isFullAttempt(a)).map((a) => a.startedAt)));
+      if (toeicFrameDrills) langTally.add("틀 말하기", (m) => addRuns(m, toeicFrameDrills.filter(isFullFrameDrill).map((d) => d.startedAt)), (m) => addRuns(m, toeicFrameDrills.filter((d) => !isFullFrameDrill(d)).map((d) => d.startedAt)));
+    } catch (err) {
+      langFailed = true;
+      console.error("[streak] v2 토익 판정 실패 — 토익 한 판만 빼고 계산한다", err);
+    }
+    const langT: TrackInput = { legacyDays: langDays, runs: langTally.runs };
     let gymDays: string[] = [];
+    let gymKnown = workoutCycles !== null;
     try {
       if (workoutCycles) gymDays = workoutKeptDays(workoutCycles, today);
     } catch {
       gymDays = [];
+      gymKnown = false;
     }
-    const gymT: TrackInput = { legacyDays: new Set(gymDays), runs: runs((m) => addDays(m, gymDays)) };
+    const gymRuns = new Map<string, number>();
+    addDays(gymRuns, gymDays);
+    const gymT: TrackInput = { legacyDays: new Set(gymDays), runs: gymRuns };
 
     const eunwooP = personV2([eunwooT], today);
     const appaP = appaPersonV2(langT, gymT, today);
@@ -389,6 +403,8 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
       appaPerson: appaP.info,
       appaLabel,
       mom: momP ? momP.info : null,
+      /** §17-12 상세 조립 재료 — 판정에 쓴 그대로 */
+      parts: { eunwooP, appaP, momP, eunwooT, langT, gymT, eunwooTally, langTally, langFailed, gymKnown },
     };
   };
   // v2 계산이 던져도 /api/streak(모든 화면의 헤드라인)가 500이 되지 않게 — 옛 규칙 info 그대로, 가족 중립·주간 빈칸·배지 없음
@@ -436,5 +452,48 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
     };
   }
   const body: StreakResponse = { ok: true, today, ...v2Body, eunwoo, appa, appaWorkout, appaEnglish, appaLanguage };
+
+  // ── 최근 7일 · 날짜별 이유 · 어제 한 줄(§17-12) — 설명만 더한다. 조립이 던져도 응답은 그대로 나가고 recent만 빠진다 ──
+  if (v2) {
+    try {
+      const p = v2.parts;
+      const reviewsKnown = reviewSchedules !== null;
+      const gymLabels = workoutCycles && p.gymKnown ? workoutKeptDayLabels(workoutCycles, today) : new Map<string, string>();
+      const momRow = (momP: PersonV2 | null) =>
+        momP && momT
+          ? buildRecentPerson({ who: "mom", person: momP, today, repairHint: repairHintText(momP.info), tracks: [{ key: "study", ...momT, tally: momTally, known: reviewsKnown }] })
+          : null;
+      body.recent = {
+        days: recentDays(today),
+        rows: {
+          eunwoo: buildRecentPerson({
+            who: "eunwoo",
+            person: p.eunwooP,
+            today,
+            repairHint: repairHintText(p.eunwooP.info),
+            tracks: [{ key: "study", ...p.eunwooT, tally: p.eunwooTally, known: talkSessions !== null && reviewsKnown }],
+          }),
+          appa: buildRecentPerson({
+            who: "appa",
+            person: p.appaP,
+            today,
+            repairHint: appaRepairHintOf(body),
+            tracks: [
+              {
+                key: "lang",
+                ...p.langT,
+                tally: p.langTally,
+                known: !p.langFailed && !enFailed && reviewsKnown && jaSpeakingAttempts !== null && jaDailySessions !== null && toeicQuizzes !== null && toeicAttempts !== null && toeicFrameDrills !== null,
+              },
+              { key: "gym", ...p.gymT, gymLabels, known: p.gymKnown },
+            ],
+          }),
+          mom: momRow(p.momP),
+        },
+      };
+    } catch (err) {
+      console.error("[streak] 최근 7일 상세 실패 — recent만 빼고 보낸다", err);
+    }
+  }
   return body;
 }

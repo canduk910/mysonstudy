@@ -1,19 +1,29 @@
 "use client";
 
 /**
- * 가족 보드(가족 스트릭 강화) — `/api/streak`를 헤드라인과 같은 방식(seq 가드·STREAK_REFRESH_EVENT)으로 읽어
- * 오늘 · 이번 주 · 기록 세 블록을 그린다. 보조 화면이라 실패는 조용히.
+ * 가족 보드(가족 스트릭 강화) — `/api/streak`를 헤드라인과 나눠 읽어(useStreak — seq 가드·STREAK_REFRESH_EVENT)
+ * 어제 한 줄 · 오늘 · 최근 7일(SPEC §17-12, 칸을 누르면 그날 이유) · 기록을 그린다. 보조 화면이라 실패는 조용히.
  * - 아빠는 사람 하나(`appaPerson`, 2026-10-09 사용자 결정): 2026-10-10부터 어학·운동 **둘 다** 해야 ✓(그 전 날짜는 둘 중 하나).
  *   오늘 줄 라벨은 한 것/남은 것("운동 ✓ · 어학 남음") — 아직이어도 무엇이 남았는지 보인다. 배지 줄도 아빠 하나.
  * - 🔔 알림 설정 링크(머리)·👉 콕(오늘 아직인 사람 옆, 서버에 알림 키가 있을 때만 — 스펙 §6-2). 보낸 사람 = 이 기기의 "나는 누구".
  */
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { ensureFreshStreak, useStreak } from "@/components/use-streak";
 import { PUSH_PERSON_STORAGE_KEY, isPushPerson, type PushPerson } from "@/lib/push-contract";
-import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 import type { StreakResponse, PersonStreak } from "@/lib/streak-contract";
 import { APPA_BOTH_FROM, appaRepairHintOf, repairHintText, type WeekCell } from "@/lib/streak-v2";
+import {
+  dayFullKo,
+  recentDayHead,
+  recentReasonText,
+  recentTrackLines,
+  recentUncertain,
+  type RecentDay,
+  type RecentWho,
+  type StreakRecent,
+} from "@/lib/streak-recent";
 
 const CELL: Record<WeekCell, { icon: string; label: string }> = {
   lit: { icon: "🔥", label: "했음" },
@@ -24,6 +34,14 @@ const CELL: Record<WeekCell, { icon: string; label: string }> = {
   future: { icon: "·", label: "아직" },
   none: { icon: "", label: "기록 전" },
 };
+/** 최근 7일 상세의 상태 말 — 표의 짧은 말과 다른 것만 */
+const faceOf = (d: RecentDay, known: boolean): { icon: string; label: string } =>
+  recentUncertain(d, known) ? { icon: "?", label: "기록을 다 읽지 못했어요" } : d.cell === "repaired" ? { icon: "🔁", label: "만회됨" } : CELL[d.cell];
+const RECENT_ROWS: readonly { who: RecentWho; name: string }[] = [
+  { who: "eunwoo", name: "은우" },
+  { who: "appa", name: "아빠" },
+  { who: "mom", name: "엄마" },
+];
 const DOW = ["월", "화", "수", "목", "금", "토", "일"];
 const BADGE_NAME = { eunwoo: "은우", appa: "아빠", appaLanguage: "아빠 어학", appaWorkout: "아빠 운동", mom: "엄마", family: "가족" } as const;
 
@@ -98,8 +116,122 @@ function Today({
   );
 }
 
+/** 옛 "이번 주" 표 — `recent`가 없는 응답(v2·상세 실패)에서만 그린다 */
+function WeekTable({ data, rows }: { data: StreakResponse; rows: { key: "eunwoo" | "appa" | "mom"; name: string }[] }) {
+  return (
+    <section aria-label="이번 주">
+      <h2 className="t-section-title mb-2">이번 주</h2>
+      <table className="w-full table-fixed text-center">
+        <thead>
+          <tr>
+            <th className="w-12" />
+            {DOW.map((d, i) => (
+              <th key={d} className={`t-caption ${data.week.days[i] === data.today ? "font-bold text-ink" : "text-ink-3"}`}>
+                {d}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.key}>
+              <th className="t-caption text-left font-medium text-ink">{r.name}</th>
+              {(data.week.rows[r.key] ?? []).map((c, i) => (
+                <td key={i} className="py-1" title={CELL[c].label} aria-label={`${DOW[i]} ${CELL[c].label}`}>
+                  {CELL[c].icon}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="t-caption mt-2">🔥 했음 · 🧊 쉬는 날 카드 · 🔁 만회 · ⏳ 만회 대기 · ✗ 놓침</p>
+    </section>
+  );
+}
+
+/**
+ * 최근 7일(SPEC §17-12) — 열은 오늘-6 … 오늘. 칸(버튼)을 누르면 표 아래에 그 사람·그날의 이유가 열리고, 다시 누르면 닫힌다(기본 닫힘).
+ * 문구는 전부 lib/streak-recent.ts(단일 정의처), 만회 안내는 오늘 줄·알림과 같은 공용 함수.
+ */
+function RecentBoard({ data, recent }: { data: StreakResponse; recent: StreakRecent }) {
+  const [open, setOpen] = useState<{ who: RecentWho; date: string } | null>(null);
+  const detailId = useId();
+  const rows = RECENT_ROWS.flatMap(({ who, name }) => {
+    const row = recent.rows[who];
+    return row ? [{ who, name, row }] : [];
+  });
+  // 날짜로 기억한다 — 자정을 넘겨 다시 읽어 열이 밀려도 같은 날을 가리킨다(7일 밖으로 나가면 닫힌다)
+  const at = open ? recent.days.indexOf(open.date) : -1;
+  const sel = open && at >= 0 ? rows.find((r) => r.who === open.who) : undefined;
+  const day = sel?.row.cells[at];
+  const hint = sel ? (sel.who === "appa" ? appaRepairHintOf(data) : repairHintText(sel.who === "mom" ? (data.mom?.info ?? {}) : data.eunwoo.info)) : null;
+  const reason = day ? recentReasonText(day, hint, sel?.row.known ?? false) : null;
+  return (
+    <section aria-label="최근 7일">
+      <h2 className="t-section-title mb-2">최근 7일</h2>
+      <table className="w-full table-fixed text-center">
+        <thead>
+          <tr>
+            <th className="w-9" />
+            {recent.days.map((d) => (
+              <th key={d} className={`t-caption whitespace-nowrap ${d === recent.days[recent.days.length - 1] ? "font-bold text-ink" : "text-ink-3"}`}>
+                {recentDayHead(d, data.today)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ who, name, row }) => (
+            <tr key={who}>
+              <th className="t-caption text-left font-medium text-ink">{name}</th>
+              {row.cells.map((c, i) => {
+                const date = recent.days[i];
+                const on = day !== undefined && open?.who === who && open.date === date;
+                const face = faceOf(c, row.known);
+                return (
+                  <td key={date} className="p-0">
+                    <button
+                      type="button"
+                      className={`t-body flex h-11 w-full items-center justify-center rounded-xl border ${on ? "border-accent bg-accent-soft" : "border-transparent"}`}
+                      aria-expanded={on}
+                      aria-controls={on ? detailId : undefined}
+                      aria-label={`${name} ${dayFullKo(date)} ${face.label}`}
+                      onClick={() => setOpen(on ? null : { who, date })}
+                    >
+                      {face.icon}
+                    </button>
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {sel && day && (
+        <div id={detailId} role="status" className="mt-2 rounded-xl border border-line bg-surface px-4 py-3" data-recent-detail={sel.who}>
+          <p className="t-body font-medium text-ink">
+            {sel.name} · {dayFullKo(recent.days[at])} · {day.cell === "future" ? "" : `${faceOf(day, sel.row.known).icon} `}
+            {faceOf(day, sel.row.known).label}
+          </p>
+          {day.cell !== "none" &&
+            day.tracks
+              .flatMap((t) => recentTrackLines(sel.who, t))
+              .map((line, i) => (
+                <p key={i} className="t-body text-ink-2">
+                  {line}
+                </p>
+              ))}
+          {reason && <p className="t-body mt-1 text-ink">{reason}</p>}
+        </div>
+      )}
+      <p className="t-caption mt-2">🔥 했음 · 🧊 쉬는 날 카드 · 🔁 만회 · ⏳ 만회 대기 · ✗ 놓침 — 칸을 누르면 이유가 보여요</p>
+    </section>
+  );
+}
+
 export default function FamilyBoard() {
-  const [data, setData] = useState<StreakResponse | null>(null);
+  const data = useStreak();
   /** 서버에 알림 키가 있을 때만 콕 버튼 */
   const [pushReady, setPushReady] = useState(false);
   const [me, setMe] = useState<PushPerson | null>(null);
@@ -119,28 +251,8 @@ export default function FamilyBoard() {
       alive = false;
     };
   }, []);
-  useEffect(() => {
-    let alive = true;
-    let seq = 0;
-    const load = async () => {
-      const mine = ++seq;
-      try {
-        const res = await fetch("/api/streak", { cache: "no-store" });
-        if (!res.ok) return;
-        const json = (await res.json()) as StreakResponse;
-        if (alive && mine === seq) setData(json);
-      } catch {
-        /* 보조 화면 — 조용히 */
-      }
-    };
-    void load();
-    const on = () => void load();
-    window.addEventListener(STREAK_REFRESH_EVENT, on);
-    return () => {
-      alive = false;
-      window.removeEventListener(STREAK_REFRESH_EVENT, on);
-    };
-  }, []);
+  // 들어올 때마다 새로 읽는다(헤드라인이 이미 읽는 중이면 그 응답을 같이 쓴다)
+  useEffect(() => ensureFreshStreak(), []);
   if (!data) return <p className="t-body text-ink-3">불러오는 중…</p>;
 
   /** 콕 찌르기 — 결과 문구를 돌려준다(그 줄에 짧게 보인다). 자기 자신 줄에는 버튼이 없다 */
@@ -168,6 +280,10 @@ export default function FamilyBoard() {
     { key: "appa", name: "아빠" },
     ...(data.week.rows.mom ? [{ key: "mom" as const, name: "엄마" }] : []),
   ];
+  const notes = RECENT_ROWS.flatMap(({ who, name }) => {
+    const note = data.recent?.rows[who]?.note;
+    return note ? [{ name, ...note }] : [];
+  });
   return (
     <div className="flex flex-col gap-6">
       <header>
@@ -181,6 +297,15 @@ export default function FamilyBoard() {
           가족 🔥 {data.family.info.current}일 · 최고 {data.family.info.best}일
         </p>
       </header>
+      {notes.length > 0 && (
+        <ul aria-label="어제 한 줄" className="flex flex-col gap-2">
+          {notes.map((n) => (
+            <li key={n.name} className="t-body rounded-xl border border-line bg-accent-soft px-4 py-3 text-accent-ink" data-recent-note={n.kind}>
+              <b className="font-medium">{n.name}</b> · {n.text}
+            </li>
+          ))}
+        </ul>
+      )}
       <section aria-label="오늘">
         <h2 className="t-section-title mb-2">오늘</h2>
         <ul className="flex flex-col gap-2">
@@ -189,34 +314,7 @@ export default function FamilyBoard() {
           <Today name="엄마" emoji="👩" p={data.mom} onPoke={pokeFor("mom")} />
         </ul>
       </section>
-      <section aria-label="이번 주">
-        <h2 className="t-section-title mb-2">이번 주</h2>
-        <table className="w-full table-fixed text-center">
-          <thead>
-            <tr>
-              <th className="w-12" />
-              {DOW.map((d, i) => (
-                <th key={d} className={`t-caption ${data.week.days[i] === data.today ? "font-bold text-ink" : "text-ink-3"}`}>
-                  {d}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.key}>
-                <th className="t-caption text-left font-medium text-ink">{r.name}</th>
-                {(data.week.rows[r.key] ?? []).map((c, i) => (
-                  <td key={i} className="py-1" title={CELL[c].label} aria-label={`${DOW[i]} ${CELL[c].label}`}>
-                    {CELL[c].icon}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <p className="t-caption mt-2">🔥 했음 · 🧊 쉬는 날 카드 · 🔁 만회 · ⏳ 만회 대기 · ✗ 놓침</p>
-      </section>
+      {data.recent ? <RecentBoard data={data} recent={data.recent} /> : <WeekTable data={data} rows={rows} />}
       <section aria-label="기록">
         <h2 className="t-section-title mb-2">기록</h2>
         <ul className="t-body flex flex-col gap-1">

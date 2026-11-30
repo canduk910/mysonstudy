@@ -7,7 +7,7 @@
  *   📚 어학과 💪 운동을 **둘 다** 해야 켜지고(그 전 날짜는 둘 중 하나 — 이어 온 연속이 그대로 넘어간다), 라벨이 남은 것을 말한다
  *   ("운동 ✓ · 어학 남음" — 아직이어도 "오늘 아직" 대신, sm 이상). 예전 두 트랙 칸(📚·💪)과 그 전의 🗾·🎙️ 칸은 없다.
  * - `sticky top-0` + z는 10~19(카드 오버레이 z:20이 몰입 화면에서 덮는 게 의도). `print-hide`.
- * - `/unlock`에선 숨긴다. **시험 화면**(useExamScreen — lib/exam-screen.ts)에서도 숨기고 `--streak-h`를 0으로 내린다(2026-10-09). 데이터는 클라이언트가 `/api/streak`로 가져온다(초기 렌더는 중립 → 마운트 후 채움, hydration 안전).
+ * - `/unlock`에선 숨긴다. **시험 화면**(useExamScreen — lib/exam-screen.ts)에서도 숨기고 `--streak-h`를 0으로 내린다(2026-10-09). 데이터는 클라이언트가 `/api/streak`로 가져온다(공유 훅 useStreak — 표시줄·가족 보드와 한 번 읽은 것을 나눠 쓴다, §17-12. 초기 렌더는 중립 → 마운트 후 채움, hydration 안전).
  * - 시험 저장·운동 기록/취소/사이클 시작 성공 시 STREAK_REFRESH_EVENT로 즉시 갱신(성취감).
  * - 높이는 `--streak-h` 고정·한 줄 — 넘치면 가로 스크롤, 긴 라벨은 말줄임.
  * - **폰(<640px)은 `이모지 (사람 이름) 🔥N`만**(§17-7 폰 표시) — 360px 한 화면에 은우·일본어·영어·운동 🔥가 다 보이게.
@@ -33,13 +33,13 @@
  *   배지 축하 토스트(`StreakCelebrate`)를 헤드라인 옆에 마운트한다 — 모든 화면에서 한 번 보인다.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { STREAK_REFRESH_EVENT } from "@/lib/streak";
-import type { PersonStreak, StreakResponse } from "@/lib/streak-contract";
+import type { PersonStreak } from "@/lib/streak-contract";
 import { appaRepairHintOf, repairHintText } from "@/lib/streak-v2";
 import StreakCelebrate from "@/components/streak-celebrate";
 import { useExamScreen } from "@/components/use-exam-screen";
+import { refreshStreakIfNewDay, useStreak } from "@/components/use-streak";
 import { EXAM_SCREEN_STREAK_H_CSS } from "@/lib/exam-screen";
 
 /**
@@ -117,31 +117,10 @@ function Track({ emoji, name, p }: { emoji: string; name: string; p: PersonStrea
 
 export default function StreakHeadline() {
   const pathname = usePathname();
+  // 켜 둔 채 자정을 넘기고 앱 안에서 옮겨 다녀도 어제 응답을 그대로 말하지 않게(§17-12)
+  useEffect(() => refreshStreakIfNewDay(), [pathname]);
   const exam = useExamScreen();
-  const [data, setData] = useState<StreakResponse | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    let seq = 0; // 기록 직후 취소처럼 load()가 겹치면 늦게 온 옛 응답이 새 데이터를 덮지 않게 — 마지막 요청만 반영
-    const load = async () => {
-      const mine = ++seq;
-      try {
-        const res = await fetch("/api/streak", { cache: "no-store" });
-        if (!res.ok) return;
-        const json = (await res.json()) as StreakResponse;
-        if (alive && mine === seq) setData(json);
-      } catch {
-        /* 조용히 — 헤드라인은 보조 UI, 실패해도 앱은 정상 */
-      }
-    };
-    void load();
-    const onRefresh = () => void load(); // 시험 저장·운동 기록 직후 갱신
-    window.addEventListener(STREAK_REFRESH_EVENT, onRefresh);
-    return () => {
-      alive = false;
-      window.removeEventListener(STREAK_REFRESH_EVENT, onRefresh);
-    };
-  }, []);
+  const data = useStreak(); // 한 번 읽은 것을 표시줄과 나눠 쓴다(components/use-streak.ts — seq 가드·STREAK_REFRESH_EVENT)
 
   if (pathname === "/unlock") return null; // 잠금 화면엔 학습 현황을 보이지 않는다
   // 시험 화면(lib/exam-screen.ts)에선 헤드라인을 내리고 `--streak-h`를 0으로 — sticky 요소가 빈 칸 없이 맨 위에 붙는다.

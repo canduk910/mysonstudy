@@ -4,6 +4,7 @@
  */
 
 import type { StreakInfo } from "./streak";
+import type { StreakRecent } from "./streak-recent";
 import type { StreakV2Info, WeekCell } from "./streak-v2";
 export type { StreakInfo };
 
@@ -67,6 +68,11 @@ export interface StreakResponse {
   family: PersonStreak;
   /** 이번 주(월~일, KST) 사람별 칸 — lit·freeze·repaired·pending(만회 대기)·missed·future·none(첫 기록 전) */
   week: { days: string[]; rows: { eunwoo: WeekCell[]; appa: WeekCell[]; mom: WeekCell[] | null } };
+  /**
+   * 최근 7일(오늘-6 … 오늘) · 날짜별 이유 · 어제 한 줄(SPEC §17-12). 설명만 — 판정은 위 필드 그대로다.
+   * v2 계산이나 상세 조립이 실패하면 없다(보드는 `week` 표로 그린다). `week`는 옛 번들 호환으로 남는다.
+   */
+  recent?: StreakRecent;
   /**
    * 배지(스펙 §4-1) — 최고 기록으로 얻은 배지, 오늘 막 도달한 배지(없으면 null). 아빠는 2026-10-09부터 사람 하나(`appa` — appaPerson의 best).
    * `appaLanguage`·`appaWorkout` 키는 옛 응답 호환으로만 타입에 남는다(서버는 더 내지 않는다).

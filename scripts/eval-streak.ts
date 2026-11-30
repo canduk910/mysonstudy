@@ -18,6 +18,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import Module, { createRequire } from "node:module";
 import { computeStreak, computeStreakFromDays, streakDays, type StreakSession } from "../lib/streak";
 import { formatKst, formatKstDate, isZonedIsoTimestamp, kstDateString, shiftDateString } from "../lib/kst";
 import { isCountedToeicAttempt, toeicAttemptStreakLabel, toeicQuizStreakLabel, toeicStreakSessions, type ToeicQuizLabelNames } from "../lib/toeic-streak";
@@ -49,7 +50,21 @@ import { MOM_REVIEW_WEEKS, momStreakWeekKo } from "../lib/mom-plan";
 import { PERSON_HUB_HREF, personOfPath } from "../lib/person-area";
 import { EXAM_SCREEN_EXTRA_PATHS, EXAM_SCREEN_STREAK_H_CSS, isExamScreen, isExamScreenPath } from "../lib/exam-screen";
 import { isCountedJaSpeakingAttempt, jaSpeakingStreakLabel, jaSpeakingStreakSessions } from "../lib/ja-speaking-streak";
-import { decideInjury, isWorkoutRestLabel, makeBase, workoutKeptDays, workoutStreakTodayLabel, type WorkoutCycleRecord } from "../lib/workout";
+import {
+  buildRecentPerson,
+  createRunTally,
+  recentDayHead,
+  recentDays,
+  recentReasonText,
+  recentTrackLines,
+  recentUncertain,
+  visibleRecentNote,
+  withEulReul,
+  type RecentDay,
+  type RecentNoteKind,
+  type StreakRecent,
+} from "../lib/streak-recent";
+import { decideInjury, isWorkoutRestLabel, makeBase, workoutKeptDayLabels, workoutKeptDays, workoutStreakTodayLabel, type WorkoutCycleRecord, type WorkoutEvent } from "../lib/workout";
 
 interface CheckResult {
   book: string;
@@ -912,7 +927,7 @@ const TODAY = "2026-09-21";
   add(B, "가족: 오늘 엄마 아직 → 가족 오늘 아직(어제까지 10-09~11 = 3)", !fam4.info.doneToday && fam4.info.current === 3, JSON.stringify(fam4.info));
   const route = readFileSync(new URL("../lib/streak-server.ts", import.meta.url), "utf-8");
   // 은우 복습 한 판은 은우 트랙에만 — 라우트에 한 번만 나오고 어학 트랙(langT) 정의보다 앞에 있어야 한다
-  const enReview = 'reviewFullDays(reviewsOf("english"))';
+  const enReview = 'addReview(eunwooTally, "복습", reviewsOf("english"))'; // §17-12: 한 판·종류별을 같이 모은다(addReview 안이 reviewFullDays)
   const enReviewAt = route.indexOf(enReview);
   const onceBefore = (needle: string, limit: number) => {
     const at = route.indexOf(needle);
@@ -926,7 +941,7 @@ const TODAY = "2026-09-21";
     /vocab\.filter\(isFullQuiz\)/.test(route) &&
     /talks\.filter\(isFullTalk\)/.test(route) &&
     /toeicAttempts\.filter\(isFullAttempt\)/.test(route) &&
-    /reviewFullDays\(reviewsOf\("english"\)\)/.test(route) &&
+    /const full = reviewFullDays\(schedules\);\s*tally\.add\(label, \(m\) => addDays\(m, full\)/.test(route) &&
     route.split(enReview).length - 1 === 1 &&
     enReviewAt >= 0 &&
     enReviewAt < route.indexOf("const langT") &&
@@ -1097,7 +1112,7 @@ const TODAY = "2026-09-21";
   const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
   const ss = src("../lib/streak-server.ts");
   add(B, "가족 조립에 엄마 사람(momP) — null 아님", /familyV2\(\[eunwooP, appaP, momP\]/.test(ss), "");
-  add(B, "엄마 runs = 완료 레슨 + 완료 테스트 + mom 복습 한 판", /isFullMomLesson/.test(ss) && /isFullMomTest/.test(ss) && /reviewFullDays\(reviewsOf\("mom"\)\)/.test(ss), "");
+  add(B, "엄마 runs = 완료 레슨 + 완료 테스트 + mom 복습 한 판", /isFullMomLesson/.test(ss) && /isFullMomTest/.test(ss) && /addReview\(momTally, "복습", reviewsOf\("mom"\)\)/.test(ss) && /runs: momTally\.runs/.test(ss), "");
   add(B, "엄마 기록 읽기 실패는 엄마만 null(라우트 200)", /listMomLessons\(\)\.catch/.test(ss), "");
   add(
     B,
@@ -1315,7 +1330,7 @@ const TODAY = "2026-09-21";
   const hook = src("components/use-exam-screen.ts");
   add(B, "훅이 isExamScreen + 블록 카운터 구독(서버 snapshot 0)을 쓴다", hook.includes("isExamScreen(") && hook.includes("useSyncExternalStore(subscribePhraseHelperBlock, getPhraseHelperBlockCount, () => 0)"), "");
   const head = src("components/streak-headline.tsx");
-  add(B, "헤드라인은 숨겨도 마운트된 채 STREAK_REFRESH_EVENT를 듣는다(훅이 숨김 분기보다 앞)", head.indexOf("useExamScreen()") < head.indexOf("if (exam)") && head.indexOf("STREAK_REFRESH_EVENT, onRefresh") < head.indexOf("if (exam)") && head.includes("EXAM_SCREEN_STREAK_H_CSS"), "");
+  add(B, "헤드라인은 숨겨도 마운트된 채 STREAK_REFRESH_EVENT를 듣는다(훅이 숨김 분기보다 앞)", head.indexOf("useExamScreen()") < head.indexOf("if (exam)") && head.indexOf("useStreak()") >= 0 && head.indexOf("useStreak()") < head.indexOf("if (exam)") && src("components/use-streak.ts").includes("addEventListener(STREAK_REFRESH_EVENT, onRefresh)") && head.includes("EXAM_SCREEN_STREAK_H_CSS"), "");
   const scope = src("lib/phrase-helper-scope.ts");
   add(B, "표현 도우미 시험 목록은 넓히지 않았다(엄마 테스트는 exam-screen 쪽에만)", !scope.includes("/mom\\/test") && !scope.includes("mom\\/test"), "");
 }
@@ -1675,10 +1690,455 @@ const TODAY = "2026-09-21";
 }
 
 // ---------------------------------------------------------------------------
-printTable(results);
-const failed = results.filter((r) => !r.pass);
-if (failed.length > 0) {
-  console.error(`FAIL — 스트릭 ${failed.length}개 항목 실패.`);
-  process.exit(1);
+// 최근 7일 · 날짜별 이유 · 어제 한 줄(SPEC §17-12, 2026-11-30) — 설명만 더한다. 픽스처는 전부 지어낸 것.
+let recentAssembly: () => Promise<void> = async () => {
+  throw new Error("최근 7일 조립 점검이 등록되지 않았다");
+};
+{
+  const B = "최근 7일";
+  const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
+  type Track = { legacyDays: Set<string>; runs: Map<string, number> };
+  const T = (runs: Record<string, number>, legacy: string[] = []): Track => ({ legacyDays: new Set(legacy), runs: new Map(Object.entries(runs)) });
+  /** 날짜 구간을 1판씩 */
+  const span = (from: string, to: string, skip: string[] = [], n = 1): Record<string, number> => {
+    const o: Record<string, number> = {};
+    for (let d = from; d <= to; d = shiftDateString(d, 1)) if (!skip.includes(d)) o[d] = n;
+    return o;
+  };
+  const known = { lang: true, gym: true };
+  const appaOf = (lang: Track, gym: Track, today: string, k = known, gymLabels = new Map([...gym.runs.keys()].map((d) => [d, "Day 11 ✓"]))) => {
+    const person = appaPersonV2(lang, gym, today);
+    const hint = appaRepairHintText({ person: person.info, langRunsToday: lang.runs.get(today) ?? 0, gymDoneToday: gym.runs.has(today), today });
+    return { person, hint, row: buildRecentPerson({ who: "appa", person, today, repairHint: hint, tracks: [{ key: "lang", ...lang, known: k.lang }, { key: "gym", ...gym, gymLabels, known: k.gym }] }) };
+  };
+  const studyOf = (who: "eunwoo" | "mom", t: Track, today: string, ok = true) => {
+    const person = personV2([t], today);
+    return { person, row: buildRecentPerson({ who, person, today, repairHint: repairHintText(person.info), tracks: [{ key: "study", ...t, known: ok }] }) };
+  };
+
+  // 날짜·머리
+  add(B, "월요일(2026-11-30)에도 어제(일요일)가 있다 — 7칸·오늘이 마지막", recentDays("2026-11-30").join() === "2026-11-24,2026-11-25,2026-11-26,2026-11-27,2026-11-28,2026-11-29,2026-11-30", "");
+  add(B, "달·해 경계(2027-01-02)", recentDays("2027-01-02").join() === "2026-12-27,2026-12-28,2026-12-29,2026-12-30,2026-12-31,2027-01-01,2027-01-02", "");
+  add(B, "열 머리 = 요일과 날짜 · 어제 · 오늘", recentDays("2026-11-30").map((d) => recentDayHead(d, "2026-11-30")).join("|") === "24 화|25 수|26 목|27 금|28 토|어제|오늘", "");
+
+  // 칸 = weekCells(무작위)
+  {
+    let seed = 20261130;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    let bad = 0;
+    let badShape = 0;
+    for (let i = 0; i < 300; i++) {
+      const lang = T({});
+      const gym = T({});
+      for (let k = 0; k < 45; k++) {
+        const d = shiftDateString("2026-10-12", k);
+        if (rnd() < 0.75) lang.runs.set(d, 1 + Math.floor(rnd() * 2));
+        if (rnd() < 0.8) gym.runs.set(d, 1);
+      }
+      const today = shiftDateString("2026-11-20", Math.floor(rnd() * 8));
+      const { person, row } = appaOf(lang, gym, today);
+      const want = weekCells({ info: person.info, litDays: person.litDays, weekDays: recentDays(today), today, startDay: person.startDay });
+      if (row.cells.map((c) => c.cell).join() !== want.join()) bad++;
+      // 켜진 날 ⇔ 두 트랙 ✓ · repairedOn은 만회된 칸에만
+      for (const c of row.cells) {
+        if ((c.cell === "lit") !== c.tracks.every((t) => t.status === "done")) badShape++;
+        if ((c.repairedOn !== null) !== (c.cell === "repaired")) badShape++;
+      }
+    }
+    add(B, "칸 = weekCells(무작위 300) · 켜진 칸 ⇔ 어학✓+운동✓ · repairedOn은 🔁에만", bad === 0 && badShape === 0, `칸=${bad} 모양=${badShape}`);
+  }
+
+  // 종류별 모으개
+  {
+    const t = createRunTally();
+    t.add("가", (m) => addRuns(m, ["2026-11-29T01:00:00.000Z", "2026-11-28T15:30:00.000Z"]), (m) => addRuns(m, ["2026-11-29T03:00:00.000Z"]));
+    t.add("나", (m) => addDays(m, ["2026-11-29", "2026-11-30"]));
+    let threw = false;
+    try {
+      t.add("다", (m) => { addDays(m, ["2026-11-29"]); throw new Error("깨진 기록"); });
+    } catch { threw = true; }
+    const errLog = console.error;
+    console.error = () => {};
+    t.add("라", (m) => addDays(m, ["2026-11-30"]), () => { throw new Error("설명만 실패"); });
+    console.error = errLog;
+    add(B, "모으개: runs = 종류별 합 · 던진 종류는 하나도 안 들어감 · '시작만' 실패는 판정에 무영향 · KST 일자", threw && t.runs.get("2026-11-29") === 3 && t.runs.get("2026-11-30") === 2 && t.kinds.get("가")?.get("2026-11-29") === 2 && !t.kinds.has("다") && t.started.get("가")?.get("2026-11-29") === 1 && !t.started.has("라"), JSON.stringify([...t.runs]));
+  }
+
+  // 아빠 트랙 상태
+  {
+    const today = "2026-11-30";
+    const y = "2026-11-29";
+    const base = span("2026-11-01", today);
+    const cut = (o: Record<string, number>, ...ds: string[]) => Object.fromEntries(Object.entries(o).filter(([d]) => !ds.includes(d)));
+    const st = (l: Record<string, number>, g: Record<string, number>) => appaOf(T(l), T(g), today).row.cells[5].tracks.map((t) => t.status).join();
+    add(B, "아빠 어제: 어학✗운동✓ · 어학✓운동✗ · 둘 다✗", st(cut(base, y), base) === "missed,done" && st(base, cut(base, y)) === "done,missed" && st(cut(base, y), cut(base, y)) === "missed,missed", "");
+    const tod = appaOf(T(cut(base, today)), T(base), today).row.cells[6];
+    add(B, "오늘은 ✗ 대신 아직(pending)", tod.cell === "future" && tod.tracks.map((t) => t.status).join() === "pending,done" && recentTrackLines("appa", tod.tracks[0])[0] === "📚 어학 아직 — 끝낸 기록이 없어요", "");
+    const un = appaOf(T(cut(base, y, today)), T(base), today, { lang: false, gym: true }).row;
+    add(
+      B,
+      "unknown: 읽기 실패 트랙은 ✗·아직이 아님(오늘 포함) · 확인된 한 판이면 ✓ · 어제 한 줄 없음 · 문구는 '기록을 다 읽지 못했어요'",
+      un.cells[5].tracks[0].status === "unknown" && un.cells[6].tracks[0].status === "unknown" && un.cells[4].tracks[0].status === "done" &&
+        un.cells[5].tracks[1].status === "done" && recentTrackLines("appa", un.cells[5].tracks[0]).join() === "📚 어학 — 기록을 다 읽지 못했어요" &&
+        !un.known && un.note === null && un.cells[5].cell === "freeze" && recentReasonText(un.cells[5], null, un.known) === "기록을 다 읽지 못했어요",
+      un.note?.text ?? "",
+    );
+    // 트랙이 전부 done이라 unknown이 보이지 않아도 사람 known이 false면 같은 답
+    const face = (cell: RecentDay["cell"]): RecentDay => ({ cell, tracks: [{ key: "lang", status: "done", done: [], started: [], gymLabel: null }], repairedOn: cell === "repaired" ? today : null });
+    const every = ["missed", "none", "freeze", "repaired", "pending", "future"] as const;
+    add(
+      B,
+      "known=false: 🔥를 뺀 모든 칸의 이유 = '기록을 다 읽지 못했어요'(트랙 done이어도) · ✗·기록 전 칸은 ? · 🔥는 그대로 · known=true면 예전 그대로",
+      every.every((c) => recentReasonText(face(c), "오늘 두 판이면", false) === "기록을 다 읽지 못했어요") && recentReasonText(face("lit"), null, false) === null &&
+        every.every((c) => recentUncertain(face(c), false) === (c === "missed" || c === "none")) && every.every((c) => !recentUncertain(face(c), true)) &&
+        recentReasonText(face("missed"), null, true) === "이날은 연속이 이어지지 않았어요" && recentReasonText(face("pending"), "힌트", true) === "힌트" && recentReasonText(face("future"), null, true) === null,
+      "",
+    );
+    const none = studyOf("mom", T({}), today).row;
+    add(B, "기록이 하나도 없으면 지난 6칸은 '기록 전'(✗ 아님)·오늘은 아직", none.cells.map((c) => c.cell).join() === "none,none,none,none,none,none,future" && recentReasonText(none.cells[5], null, none.known) === "아직 시작 전이에요", none.cells.map((c) => c.cell).join());
+  }
+
+  // 운동 라벨 ⇔ 지킨 날 · 그날을 오늘로 넣은 라벨과 같다(무작위 사이클 — 성공·실패·재부여·건너뜀·재측정·부상 휴식)
+  {
+    const rm = { pullup: 10, pushup: 18 };
+    let seed = 77;
+    const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+    const DAYS = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 19, 20, 21, 22, 23];
+    let bad = 0;
+    let seen = 0;
+    const labels = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      const cycles: WorkoutCycleRecord[] = [];
+      let d = "2026-10-01";
+      for (let c = 0; c < 2; c++) {
+        const events: WorkoutEvent[] = [];
+        const start = d;
+        const n = Math.floor(rnd() * 16);
+        let k = 0;
+        let repeat: number | null = null;
+        for (let e = 0; e < n && k < DAYS.length; e++) {
+          const fail = rnd() < 0.2;
+          const day = DAYS[k];
+          events.push({
+            date: d, at: `${d}T10:00:00.000Z`, kind: fail ? "fail" : "complete", day, targetDay: fail ? day : (repeat ?? day),
+            failed: fail ? { exercise: "pullup", set: 1, reps: 1 } : null, reps: makeBase(rm), durationSec: null, restedExercise: null,
+          } as unknown as WorkoutEvent);
+          if (fail) repeat = k > 0 ? DAYS[k - 1] : null;
+          else if (repeat !== null) repeat = null;
+          else k++;
+          d = shiftDateString(d, 1 + Math.floor(rnd() * 3));
+        }
+        const closed = c === 0;
+        const injuryRests = rnd() < 0.4 ? [{ startDate: shiftDateString(d, -2), endDate: rnd() < 0.5 ? shiftDateString(d, 1) : null, note: "지어낸 부상", scope: "all", earlierScopes: [] } as unknown as WorkoutCycleRecord["injuryRests"][number]] : [];
+        cycles.push({ id: `w${c}`, createdAt: `${start}T01:00:00.000Z`, cycleNo: c + 1, startDate: start, rm, base: makeBase(rm), status: closed ? "abandoned" : "active", endedAt: closed ? `${d}T03:00:00.000Z` : null, rev: 0, events, injuryRests });
+      }
+      const today = shiftDateString(d, Math.floor(rnd() * 8) - 2);
+      const kept = workoutKeptDays(cycles, today);
+      const map = workoutKeptDayLabels(cycles, today);
+      if ([...map.keys()].sort().join() !== kept.join()) bad++;
+      for (let x = shiftDateString(today, -40); x <= today; x = shiftDateString(x, 1)) {
+        seen++;
+        if ((map.get(x) ?? null) !== workoutStreakTodayLabel(cycles, x)) bad++; // 그날을 오늘로 넣어도 같은 답
+        if (kept.includes(x) !== workoutKeptDays(cycles, x).includes(x)) bad++;
+      }
+      for (const v of map.values()) labels.add(v.replace(/\d+/g, "n"));
+    }
+    add(B, "운동 라벨 ⇔ workoutKeptDays · 지난 날 라벨 = 그날을 오늘로 넣은 라벨(무작위 200 사이클 쌍)", bad === 0 && labels.has("휴식") && labels.has("부상 휴식") && labels.has("회복 휴식") && labels.has("재측정 ✓"), `날=${seen} 다름=${bad} ${[...labels].join("/")}`);
+    add(B, "운동 줄: 휴식·부상 휴식은 ✓ + 라벨 · 없는 날 '운동 기록이 없어요' · 형식 밖 오늘은 빈 맵", recentTrackLines("appa", { key: "gym", status: "done", done: [], started: [], gymLabel: "부상 휴식" }).join() === "💪 운동 ✓ — 부상 휴식" && recentTrackLines("appa", { key: "gym", status: "missed", done: [], started: [], gymLabel: null }).join() === "💪 운동 ✗ — 운동 기록이 없어요" && workoutKeptDayLabels([], "2026-13-01").size === 0, "");
+  }
+
+  // 어제 한 줄 — 다섯 경우 + null 셋
+  {
+    const today = "2026-11-30";
+    const all = span("2026-11-01", today);
+    // 11-29만 놓침 → 카드
+    const fz = appaOf(T(span("2026-11-01", today, ["2026-11-29"])), T(all), today).row.note;
+    add(B, "freeze: 어제 어학을 놓쳐 쉬는 날 카드", fz?.kind === "freeze" && fz.text === "어제 어학을 놓쳐 쉬는 날 카드 🧊를 썼어요. 이번 달 남은 카드 1장", fz?.text ?? "null");
+    // 카드 둘(11-10·11-12)을 쓰고 11-29 놓침 → 만회 대기
+    const used = ["2026-11-10", "2026-11-12", "2026-11-29"];
+    const pd = appaOf(T(span("2026-11-01", "2026-11-28", used)), T(span("2026-11-01", today, ["2026-11-29"])), today);
+    add(B, "pending: 빠진 쪽(어학과 운동) + 공용 만회 안내 그대로", pd.row.note?.kind === "pending" && pd.hint === "어학 두 판이면 어제 🔥가 돌아와요" && pd.row.note.text === `어제 어학과 운동을 놓쳤어요. ${pd.hint}` && pd.row.cells[5].cell === "pending" && recentReasonText(pd.row.cells[5], pd.hint, pd.row.known) === pd.hint, pd.row.note?.text ?? "null");
+    // 오늘 어학 두 판 + 운동 → 만회됨
+    const rp = appaOf(T({ ...span("2026-11-01", "2026-11-28", used), [today]: 2 }), T(span("2026-11-01", today)), today);
+    add(B, "repaired: 어제 놓친 어학을 오늘 만회 · repairedOn = 오늘 · 이유 문구", rp.row.note?.kind === "repaired" && rp.row.note.text === "어제 놓친 어학을 오늘 만회했어요 🔁" && rp.row.cells[5].repairedOn === today && recentReasonText(rp.row.cells[5], null, rp.row.known) === "11월 30일에 두 판을 해서 살아났어요", rp.row.note?.text ?? "null");
+    // 그저께 11-28을 놓치고 만회 못 함
+    const used2 = ["2026-11-10", "2026-11-12", "2026-11-28", "2026-11-29", today];
+    const bk = studyOf("eunwoo", T(span("2026-11-01", today, used2)), today).row;
+    add(B, "broken: 그저께를 만회하지 못함", bk.note?.kind === "broken" && bk.note.text === "11월 28일을 만회하지 못해 연속이 끊겼어요. 오늘부터 다시 쌓아요", bk.note?.text ?? "null");
+    const bk1 = studyOf("eunwoo", T(span("2026-11-01", "2026-11-29", used2.slice(0, 3))), today).row;
+    add(B, "broken인데 어제 한 판은 함 → 끊김만 말한다('오늘부터' 없음)", bk1.note?.kind === "broken" && bk1.note.text === "11월 28일을 만회하지 못해 연속이 끊겼어요", bk1.note?.text ?? "null");
+    const bkUn = studyOf("eunwoo", T(span("2026-11-01", today, used2)), today, false).row;
+    add(B, "broken 후보라도 그 날을 다 읽지 못했으면 끊겼다고 하지 않는다", bkUn.note === null, "");
+    add(B, "null 셋: 어제 켜짐 · 오래전부터 쉬는 중 · 기록 전", studyOf("eunwoo", T(span("2026-11-01", "2026-11-29")), today).row.note === null && studyOf("eunwoo", T(span("2026-11-01", "2026-11-20")), today).row.note === null && studyOf("mom", T({}), today).row.note === null && studyOf("mom", T({ [today]: 1 }), today).row.note === null, "");
+    // 오래전부터 쉬는 중이지만 카드가 달이 바뀌어 다시 쓰이는 일은 없다(끊긴 뒤엔 카드 없음) — 그 사이 null
+    const lastMonth = studyOf("mom", T(span("2026-11-20", "2026-11-29")), "2026-12-01").row;
+    add(B, "지난달 🧊(11-30을 12-01에) → '지난달 카드를 썼어요' · 남은 장수는 이번 달(2장) · 엄마 조사", lastMonth.note?.kind === "freeze" && lastMonth.note.text === "어제 생활영어를 놓쳐 🧊 지난달 카드를 썼어요. 이번 달 남은 카드 2장", lastMonth.note?.text ?? "null");
+    const eun = studyOf("eunwoo", T(span("2026-11-01", today, used)), today).row;
+    add(B, "은우: 한 판 했으면 '한 판 더'(공용 문구) · '영어를'", eun.note?.text === "어제 영어를 놓쳤어요. 한 판 더 하면 어제 🔥가 돌아와요", eun.note?.text ?? "null");
+    add(B, "조사: 어학을·운동을·하루를·영어를·생활영어를", ["어학", "운동", "하루", "영어", "생활영어"].map(withEulReul).join() === "어학을,운동을,하루를,영어를,생활영어를", "");
+    add(B, "이유: 🧊 · 기록 전 · 켜짐은 없음", recentReasonText({ cell: "freeze", tracks: [], repairedOn: null }, null, true) === "쉬는 날 카드로 이어졌어요(연속 숫자는 안 늘어요)" && recentReasonText({ cell: "none", tracks: [], repairedOn: null }, null, true) === "아직 시작 전이에요" && recentReasonText({ cell: "lit", tracks: [], repairedOn: null }, null, true) === null, "");
+    add(
+      B,
+      "트랙 줄: 종류·개수 + 시작만 한 것",
+      recentTrackLines("appa", { key: "lang", status: "missed", done: [], started: [{ label: "토익 시험", count: 1 }], gymLabel: null }).join("|") === "📚 어학 ✗ — 끝낸 기록이 없어요|시작만 한 것: 토익 시험 1 — 끝까지 해야 세요" &&
+        recentTrackLines("appa", { key: "lang", status: "done", done: [{ label: "오늘의 일본어", count: 1 }, { label: "일본어 복습", count: 1 }], started: [], gymLabel: null }).join() === "📚 어학 ✓ — 오늘의 일본어 1 · 일본어 복습 1",
+      "",
+    );
+  }
+
+  // 보이는 곳
+  {
+    const row = (kind: RecentNoteKind) => ({ known: true, cells: [], note: { kind, text: kind } });
+    const rec = (kind: RecentNoteKind): StreakRecent => ({ days: [], rows: { eunwoo: row(kind), appa: row(kind), mom: row(kind) } });
+    const vis = (pathname: string, kind: RecentNoteKind, blockCount = 0) => visibleRecentNote({ pathname, blockCount, recent: rec(kind) })?.kind ?? null;
+    const pages = ["/appa", "/workout", "/toeic", "/japanese/vocab/v1", "/eunwoo", "/english", "/mama", "/mom", "/mom/lesson/l1"];
+    const hubs = ["/eunwoo", "/mama", "/appa", "/appa/"];
+    const rest: RecentNoteKind[] = ["repaired", "freeze", "broken"];
+    add(B, "보이는 곳: pending은 그 사람의 모든 화면", pages.every((p) => vis(p, "pending") === "pending"), "");
+    add(B, "보이는 곳: 나머지는 허브만", rest.every((k) => hubs.every((p) => vis(p, k) === k) && pages.filter((p) => !hubs.includes(p)).every((p) => vis(p, k) === null)), "");
+    add(B, "보이는 곳: 시험(경로·블록)·가족·첫 화면·잠금 숨김 · recent·note 없으면 없음", ["/mom/test/3", "/english/vocab/v1/quiz", "/toeic/mocks/m1/take", "/family", "/", "/unlock"].every((p) => vis(p, "pending") === null) && vis("/appa", "pending", 1) === null && visibleRecentNote({ pathname: "/appa", blockCount: 0, recent: undefined }) === null && visibleRecentNote({ pathname: "/mama", blockCount: 0, recent: { days: [], rows: { eunwoo: row("pending"), appa: row("pending"), mom: null } } }) === null, "");
+    const bar = src("components/person-bar.tsx");
+    const hd = src("components/streak-headline.tsx");
+    const board = src("components/family-board.tsx");
+    const hook = src("components/use-streak.ts");
+    add(B, "배선: 헤드라인·표시줄·보드가 useStreak 하나를 쓴다(직접 fetch 없음) · 훅에 seq 가드·STREAK_REFRESH_EVENT", [bar, hd, board].every((x) => /useStreak\(\)/.test(x) && !/fetch\("\/api\/streak"/.test(x)) && (hook.match(/fetch\("\/api\/streak"/g) ?? []).length === 1 && /mine === seq/.test(hook) && /STREAK_REFRESH_EVENT, onRefresh/.test(hook), "");
+    add(B, "배선: 표시줄 줄은 visibleRecentNote → /family 링크 · 시험이면 통째로 숨김 · print-hide 안", /visibleRecentNote\(\{ pathname/.test(bar) && /<Link href="\/family"[^>]*data-recent-note/.test(bar) && /if \(person == null \|\| exam\) return null;/.test(bar) && /print-hide/.test(bar) && !/sr-only/.test(bar), "");
+    add(B, "배선: 보드는 recent가 있으면 최근 7일(칸 button·aria-expanded), 없으면 옛 week 표", /data\.recent \? <RecentBoard/.test(board) && /: <WeekTable/.test(board) && /aria-expanded=\{on\}/.test(board), "");
+    add(B, "배선: 칸을 다시 누르면 닫힌다(setOpen(on ? null : …)) · 칸 얼굴·이유에 그 사람 known을 넘긴다", /onClick=\{\(\) => setOpen\(on \? null : \{ who, date \}\)\}/.test(board) && /faceOf\(c, row\.known\)/.test(board) && (board.match(/faceOf\(day, sel\.row\.known\)/g) ?? []).length === 2 && /recentReasonText\(day, hint, sel\?\.row\.known \?\? false\)/.test(board), "");
+    add(
+      B,
+      "배선: KST 날짜가 바뀌었으면 다시 읽는다 — 다시 보일 때와 화면을 옮길 때(같은 날·아직 안 읽음이면 안 읽는다)",
+      /if \(data !== null && data\.today !== kstTodayString\(\)\) ensureFreshStreak\(\);/.test(hook) && /if \(document\.visibilityState === "visible"\) refreshStreakIfNewDay\(\);/.test(hook) && /addEventListener\("visibilitychange", onVisible\)/.test(hook) &&
+        /useEffect\(\(\) => refreshStreakIfNewDay\(\), \[pathname\]\);/.test(hd) && hd.indexOf("refreshStreakIfNewDay(), [pathname]") < hd.indexOf("if (exam)"),
+      "",
+    );
+  }
+
+  // /api/streak 조립을 실제로 돌린다(server-only만 빈 모듈로 — 저장소는 지어낸 가짜). 비동기라 표를 찍기 전에 기다린다(파일 끝)
+  recentAssembly = async () => {
+    const req = createRequire(import.meta.url);
+    // server-only는 번들러 별칭이라 node_modules에 없다 — 이 점검에서만 빈 모듈로 넘긴다
+    const loader = Module as unknown as { _load: (request: string, ...rest: unknown[]) => unknown };
+    const load = loader._load;
+    loader._load = (request, ...rest) => (request === "server-only" ? {} : load(request, ...rest));
+    const { computeStreakResponse } = req("../lib/streak-server.ts") as typeof import("../lib/streak-server");
+    const today = "2026-11-30";
+    const iso = (d: string, h = 3) => `${d}T0${h}:00:00.000Z`;
+    const quiz = (d: string, full = true) => ({ id: `q${d}`, bookId: "b", setId: "s", mode: "x", startedAt: iso(d), finishedAt: full ? iso(d, 4) : null, items: [{ answered: true }, { answered: full }] });
+    const attempt = (d: string, full = true) => ({ id: `a${d}`, mockId: "m", startedAt: iso(d), finishedAt: iso(d, 4), questions: [1], answers: [{ q: 1, recorded: full }] });
+    const ds = Object.keys(span("2026-11-20", today));
+    const rev = (area: string, day: string, n: number) => Array.from({ length: n }, (_, i) => ({ id: `${area}${day}${i}`, area, itemKey: `${area}:${day}:${i}`, lastReviewedOn: day, history: [{ on: day, step: 0 }] }));
+    const baseStore: Record<string, (...a: unknown[]) => Promise<unknown>> = {
+      listAllVocabQuizzes: async () => [...ds.map((d) => quiz(d)), quiz("2026-11-28", false)],
+      listAllJaQuizzes: async () => [quiz("2026-11-28")],
+      listJaKanjiQuizzes: async () => [quiz("2026-11-27")],
+      listWorkoutCycles: async () => [],
+      listAllToeicQuizzes: async () => [...ds.slice(0, 6).map((d) => quiz(d)), quiz("2026-11-29", false)],
+      listAllToeicAttempts: async () => [attempt("2026-11-28"), attempt("2026-11-27", false)],
+      listAllTalkSessions: async () => [{ startedAt: iso("2026-11-28"), childTurnCount: 5, topicKo: "x" }, { startedAt: iso("2026-11-27"), childTurnCount: 1, topicKo: "x" }],
+      listToeicFrameDrillSessions: async () => [{ startedAt: iso("2026-11-28"), items: [{ outcome: "spoken" }] }],
+      listReviewSchedules: async () => [...rev("english", "2026-11-28", 5), ...rev("english", "2026-11-29", 2), ...rev("mom", "2026-11-28", 5), ...rev("japanese", "2026-11-28", 6)],
+      hasMomContent: async () => true,
+      listMomLessons: async () => [{ id: "l", lessonId: "w1-d1", startedAt: iso("2026-11-28"), finishedAt: iso("2026-11-28", 4), checks: [{}] }],
+      listMomTests: async () => [{ id: "t", week: 1, startedAt: iso("2026-11-28"), finishedAt: iso("2026-11-28", 4), items: [{ verdict: "pass" }] }],
+      listAllJaSpeakingAttempts: async () => [attempt("2026-11-28")],
+      listJaDailySessions: async () => [{ n: 1, replay: false, startedAt: iso("2026-11-28"), finishedAt: iso("2026-11-28", 4), steps: { kaiwa: "done", vocab: "skip", exam: "skip", review: "skip" } }],
+      getVocabBook: async () => null, getJaVocabBook: async () => null, getToeicSet: async () => null, getToeicMock: async () => null, getJaSpeakingMock: async () => null,
+    };
+    const run = (over: typeof baseStore = {}) => computeStreakResponse({ ...baseStore, ...over } as unknown as Parameters<typeof computeStreakResponse>[0], today);
+    const errLog = console.error;
+    console.error = () => {};
+    const full = await run();
+    const r = full.recent!;
+    const at = (who: "eunwoo" | "appa" | "mom", d: string) => r.rows[who]!.cells[r.days.indexOf(d)].tracks[0];
+    const sum = (t: { done: { count: number }[] }) => t.done.reduce((n, x) => n + x.count, 0);
+    const show = (t: { done: { label: string; count: number }[] }) => t.done.map((x) => `${x.label} ${x.count}`).join(" · ");
+    add(B, "조립: 은우 종류 — 단어장 시험·자유대화·복습, 시작만 분리(같은 날 안 끝낸 시험·한마디 대화·적은 복습)", show(at("eunwoo", "2026-11-28")) === "단어장 시험 1 · 자유대화 1 · 복습 1" && at("eunwoo", "2026-11-28").started.map((x) => x.label + x.count).join() === "단어장 시험1" && at("eunwoo", "2026-11-27").started.map((x) => x.label + x.count).join() === "자유대화1" && at("eunwoo", "2026-11-29").started.map((x) => x.label + x.count).join() === "복습1", show(at("eunwoo", "2026-11-28")));
+    add(B, "조립: 어학 종류 9가지 이름", show(at("appa", "2026-11-28")) === "일본어 단어 시험 1 · 일본어 말하기 1 · 오늘의 일본어 1 · 일본어 복습 1 · 토익 모의고사 1 · 틀 말하기 1" && show(at("appa", "2026-11-27")) === "한자 시험 1" && show(at("appa", "2026-11-25")) === "토익 시험 1" && at("appa", "2026-11-29").started[0]?.label === "토익 시험" && at("appa", "2026-11-27").started[0]?.label === "토익 모의고사", show(at("appa", "2026-11-28")));
+    add(B, "조립: 엄마 종류 — 레슨·주간 테스트·복습", show(at("mom", "2026-11-28")) === "레슨 1 · 주간 테스트 1 · 복습 1", show(at("mom", "2026-11-28")));
+    add(B, "조립: 오늘 종류별 합 = info.runsToday(은우·어학·엄마)", sum(at("eunwoo", today)) === (full.eunwoo.info.runsToday ?? -1) && sum(at("appa", today)) === (full.appaLanguage.info.runsToday ?? -1) && sum(at("mom", today)) === (full.mom?.info.runsToday ?? -1), "");
+    // 읽기 실패 — 컬렉션마다 그 트랙만 unknown
+    const boom = async () => { throw new Error("읽기 실패(지어낸 것)"); };
+    const langCols = ["listAllToeicQuizzes", "listAllToeicAttempts", "listToeicFrameDrillSessions", "listReviewSchedules", "listAllJaSpeakingAttempts", "listJaDailySessions"];
+    let badUn = "";
+    for (const c of langCols) {
+      const x = (await run({ [c]: boom })).recent!.rows;
+      if (x.appa.cells[6].tracks[0].status !== "unknown" || x.appa.cells[6].tracks[1].status !== "pending" || x.appa.cells[4].tracks[0].status !== "done") badUn += ` ${c}`;
+    }
+    const gx = (await run({ listWorkoutCycles: boom })).recent!.rows.appa.cells;
+    const tx = (await run({ listAllTalkSessions: boom })).recent!.rows.eunwoo.cells;
+    const mx = (await run({ listReviewSchedules: boom })).recent!.rows.mom!.cells;
+    add(B, "조립: 읽기 실패 컬렉션 → 그 트랙 unknown(✗·아직 아님), 확인된 한 판은 ✓, 다른 트랙 그대로", badUn === "" && gx[5].tracks[1].status === "unknown" && gx[5].tracks[0].status === "missed" && tx.every((c) => c.tracks[0].status === "done") && mx[5].tracks[0].status === "unknown" && mx[4].tracks[0].status === "done", badUn);
+    add(B, "조립: 엄마 영역이 없거나 엄마 기록을 못 읽으면 mom 줄 null", (await run({ hasMomContent: async () => false })).recent!.rows.mom === null && (await run({ listMomTests: boom })).recent!.rows.mom === null, "");
+    // 사람 단위 known(QA streak-recent_1 P2-1·P3-1) — 읽기를 하나씩 실패시킨다. 어제가 실제로 켜졌거나(lit)·오늘 만회했거나(repaired)·
+    // 그저께를 어제 만회한(masked — 다 못 읽으면 어제는 ✓인데 판 수가 모자라 '끊겼어요'로 보인다) 반례에서 한 줄도, 이유 단정도 없어야 한다
+    {
+      const UNREAD = "기록을 다 읽지 못했어요";
+      const R14 = Object.keys(baseStore).filter((k) => !k.startsWith("get"));
+      const y = "2026-11-29";
+      const d2 = "2026-11-28";
+      const cards = ["2026-11-10", "2026-11-12"]; // 이번 달 카드 두 장을 다 쓴다
+      const daysTo = (end: string, skip: string[] = []) => Object.keys(span("2026-11-01", end, [...cards, ...skip]));
+      type Who = "eunwoo" | "appa" | "mom";
+      /** 그 컬렉션에 지어낸 한 판 하나 */
+      const oneRun: Record<string, (d: string) => unknown[]> = {
+        listAllVocabQuizzes: (d) => [quiz(d)], listAllJaQuizzes: (d) => [quiz(d)], listJaKanjiQuizzes: (d) => [quiz(d)], listAllToeicQuizzes: (d) => [quiz(d)],
+        listAllToeicAttempts: (d) => [attempt(d)], listAllJaSpeakingAttempts: (d) => [attempt(d)],
+        listAllTalkSessions: (d) => [{ startedAt: iso(d), childTurnCount: 5, topicKo: "x" }],
+        listToeicFrameDrillSessions: (d) => [{ startedAt: iso(d), items: [{ outcome: "spoken" }] }],
+        listJaDailySessions: (d) => [{ n: 1, replay: false, startedAt: iso(d), finishedAt: iso(d, 4), steps: { kaiwa: "done", vocab: "skip", exam: "skip", review: "skip" } }],
+        listReviewSchedules: (d) => ["english", "japanese", "mom"].flatMap((a) => rev(a, d, 5)),
+        listMomLessons: (d) => [{ id: `l${d}`, lessonId: "w1-d1", startedAt: iso(d), finishedAt: iso(d, 4), checks: [{}] }],
+        listMomTests: (d) => [{ id: `t${d}`, week: 1, startedAt: iso(d), finishedAt: iso(d, 4), items: [{ verdict: "pass" }] }],
+      };
+      const rest = (startDate: string, endDate: string | null) => ({ startDate, endDate, note: "지어낸 부상", scope: "all", earlierScopes: [] });
+      /** 운동 지킨 날 = 부상 휴식 구간(지어낸 것) */
+      const gymOn = (...rests: unknown[]) => [{ id: "w", createdAt: "2026-11-01T00:00:00.000Z", cycleNo: 1, startDate: "2026-11-01", rm: { pullup: 10, pushup: 18 }, base: makeBase({ pullup: 10, pushup: 18 }), status: "active", endedAt: null, rev: 0, events: [], injuryRests: rests }];
+      const gymAll = gymOn(rest("2026-11-01", null));
+      const MAIN: Record<Who, string> = { eunwoo: "listAllVocabQuizzes", appa: "listAllJaQuizzes", mom: "listMomLessons" };
+      const put = (s: Record<string, unknown[]>, c: string, ds2: string[]) => { s[c] = [...(s[c] ?? []), ...ds2.flatMap((d) => oneRun[c](d))]; };
+      const runS = (s: Record<string, unknown[]>, fail: string | null, over: typeof baseStore = {}) =>
+        run({ ...Object.fromEntries(R14.map((k) => [k, async () => (k === "hasMomContent" ? true : (s[k] ?? []))])), ...(fail ? { [fail]: boom } : {}), ...over });
+      /** 실패한 컬렉션이 판정에 쓰이는 사람 */
+      const hit: Record<string, Who[]> = {
+        listWorkoutCycles: ["appa"], listAllToeicQuizzes: ["appa"], listAllToeicAttempts: ["appa"], listToeicFrameDrillSessions: ["appa"], listAllJaSpeakingAttempts: ["appa"], listJaDailySessions: ["appa"],
+        listAllTalkSessions: ["eunwoo"], listReviewSchedules: ["eunwoo", "appa", "mom"], hasMomContent: ["mom"], listMomLessons: ["mom"], listMomTests: ["mom"],
+      };
+      const whole = ["listAllVocabQuizzes", "listAllJaQuizzes", "listJaKanjiQuizzes"]; // 이 셋은 예전부터 라우트 전체 실패
+      const momNull = ["hasMomContent", "listMomLessons", "listMomTests"];
+      add(B, "known: 읽는 컬렉션은 14종 — 실패 때 영향받는 사람 표와 같다", R14.length === 14 && [...whole, ...Object.keys(hit)].sort().join() === [...R14].sort().join(), R14.join());
+
+      const scenes: Record<string, (c: string, w: Who) => Record<string, unknown[]>> = {
+        // 어제는 c 한 판으로 실제 🔥
+        lit: (c) => {
+          const s: Record<string, unknown[]> = { listWorkoutCycles: gymAll };
+          for (const m of Object.values(MAIN)) put(s, m, daysTo(d2));
+          put(s, c, [y]);
+          return s;
+        },
+        // 어제 놓침 → 오늘 보이는 한 판 + c 한 판으로 실제 만회
+        repaired: (c) => {
+          const s: Record<string, unknown[]> = { listWorkoutCycles: gymAll };
+          for (const m of Object.values(MAIN)) put(s, m, [...daysTo(d2), today]);
+          put(s, c, [today]);
+          return s;
+        },
+        // 그저께 놓침(아빠는 운동만 놓쳐 어학은 ✓) → 어제 보이는 한 판 + c 한 판으로 실제 만회, 오늘도 한 판
+        masked: (c) => {
+          const s: Record<string, unknown[]> = { listWorkoutCycles: gymOn(rest("2026-11-01", "2026-11-27"), rest(y, null)) };
+          for (const [w, m] of Object.entries(MAIN)) put(s, m, daysTo(today, w === "appa" ? [] : [d2]));
+          put(s, c, [y]);
+          return s;
+        },
+      };
+      const truthOf: Record<string, [number, string]> = { lit: [5, "lit"], repaired: [5, "repaired"], masked: [4, "repaired"] };
+      let badTruth = "";
+      let badFail = "";
+      let seen = 0;
+      const maskedDone: string[] = [];
+      for (const [name, make] of Object.entries(scenes)) {
+        for (const [c, people] of Object.entries(hit)) {
+          for (const w of people) {
+            if (!oneRun[c] || momNull.includes(c)) continue;
+            const s = make(c, w);
+            const t = (await runS(s, null)).recent!.rows[w]!;
+            const [idx, want] = truthOf[name];
+            if (!t.known || t.cells[idx].cell !== want) badTruth += ` ${name}/${c}/${w}:${t.cells[idx].cell}`;
+            const x = (await runS(s, c)).recent!.rows[w]!;
+            seen += 1;
+            // 실패하면 실제로 판정이 흔들리는 반례여야 한다(안 그러면 이 점검이 비어 있다)
+            if (x.cells[idx].cell === want) badTruth += ` ${name}/${c}/${w}:안 흔들림`;
+            if (x.known || x.note !== null || x.cells.some((k) => recentReasonText(k, "오늘 두 판이면 어제 🔥가 돌아와요", x.known) !== (k.cell === "lit" ? null : UNREAD))) badFail += ` ${name}/${c}/${w}:${x.note?.text ?? ""}`;
+            if (name === "masked" && x.cells[4].tracks.every((k) => k.status !== "unknown") && x.cells[5].tracks.every((k) => k.status === "done")) maskedDone.push(c);
+          }
+        }
+      }
+      add(B, "known 반례: 실제 🔥·만회인데 컬렉션 하나를 못 읽어 놓침·끊김처럼 보여도 한 줄 없음 + 이유는 '다 읽지 못했어요'", badTruth === "" && badFail === "" && seen >= 24, `${seen}건${badTruth}${badFail}`);
+      add(B, "known 반례: 트랙이 전부 done이라 unknown이 가려지는 경우(어학 6종)가 실제로 들어 있다", maskedDone.length === 6, maskedDone.join());
+
+      // 운동을 못 읽음 — 어제 실제 🔥인 아빠
+      const gs: Record<string, unknown[]> = { listWorkoutCycles: gymAll };
+      for (const m of Object.values(MAIN)) put(gs, m, daysTo(today));
+      const gOk = (await runS(gs, null)).recent!.rows.appa;
+      const gBad = (await runS(gs, "listWorkoutCycles")).recent!.rows.appa;
+      add(B, "known 반례: 운동을 못 읽은 아빠(실제 🔥) → 한 줄 없음", gOk.known && gOk.cells[5].cell === "lit" && !gBad.known && gBad.note === null && gBad.cells[5].tracks.map((k) => k.status).join() === "done,unknown", "");
+
+      // 14종 전부 하나씩 — 영향받는 사람은 known false·한 줄 없음(엄마 셋은 줄 자체가 없음), 나머지 사람은 바이트 그대로
+      const pend: Record<string, unknown[]> = { listWorkoutCycles: gymAll };
+      for (const m of Object.values(MAIN)) put(pend, m, daysTo(d2));
+      const ok = (await runS(pend, null)).recent!.rows;
+      let bad14 = (["eunwoo", "appa", "mom"] as const).every((w) => ok[w]!.known && ok[w]!.note?.kind === "pending") ? "" : " 기준(셋 다 만회 대기) 아님";
+      for (const c of R14) {
+        let res: Awaited<ReturnType<typeof run>> | null = null;
+        try { res = await runS(pend, c); } catch { res = null; }
+        if (whole.includes(c) !== (res === null)) { bad14 += ` ${c}:전체 실패 여부`; continue; }
+        if (!res) continue;
+        for (const w of ["eunwoo", "appa", "mom"] as const) {
+          const row = res.recent!.rows[w];
+          if (!hit[c].includes(w)) { if (JSON.stringify(row) !== JSON.stringify(ok[w])) bad14 += ` ${c}/${w}:번짐`; }
+          else if (momNull.includes(c)) { if (row !== null) bad14 += ` ${c}/${w}:줄 있음`; }
+          else if (row === null || row.known || row.note !== null) bad14 += ` ${c}/${w}:말함`;
+        }
+      }
+      add(B, "known: 14종을 하나씩 실패 — 영향받는 사람만 한 줄 없음·known false, 다른 사람은 그대로(만회 대기 문구 유지)", bad14 === "", bad14);
+
+      // 계산 실패도 같은 known — 어학 판정이 던짐 · 토익 라벨 읽기가 던져 토익 날짜가 빠짐
+      const broken = (await runS({ ...pend, listAllJaSpeakingAttempts: [{ startedAt: iso(d2), finishedAt: iso(d2, 4), questions: null, answers: [] }] }, null)).recent?.rows.appa;
+      const tq: Record<string, unknown[]> = { ...pend };
+      put(tq, "listAllToeicQuizzes", [today]);
+      const lost = (await runS(tq, null, { getToeicSet: boom })).recent!.rows.appa;
+      const kept = (await runS(tq, null)).recent!.rows.appa;
+      add(B, "known: 계산 실패(어학 한 판 판정이 던짐·토익 계산이 던져 토익 날짜가 빠짐)도 false", broken !== undefined && !broken.known && broken.note === null && kept.known && kept.note?.kind === "pending" && !lost.known && lost.note === null, `${broken?.known} ${kept.note?.text} ${lost.known}`);
+
+      // 서버 조립의 아빠 만회 문구 = 남은 쪽을 말하는 공용 함수(appaRepairHintOf) — 은우·엄마 문구를 쓰면 틀린 지시가 된다
+      const noGymToday = gymOn(rest("2026-11-01", y));
+      const hintOf = async (gym: unknown[], langToday: number) => {
+        const s: Record<string, unknown[]> = { ...pend, listWorkoutCycles: gym };
+        for (let i = 0; i < langToday; i++) put(s, "listAllJaQuizzes", [today]);
+        const res = await runS(s, null);
+        return { text: res.recent!.rows.appa.note?.text ?? "null", fn: appaRepairHintOf(res), gym: res.appaWorkout.info.doneToday };
+      };
+      const cases = [
+        [await hintOf(gymAll, 0), "어학 두 판이면 어제 🔥가 돌아와요", true],
+        [await hintOf(gymAll, 1), "한 판 더 하면 어제 🔥가 돌아와요", true],
+        [await hintOf(noGymToday, 0), "운동하고 어학 두 판이면 어제 🔥가 돌아와요", false],
+        [await hintOf(noGymToday, 1), "운동하고 어학 한 판 더 하면 어제 🔥가 돌아와요", false],
+        [await hintOf(noGymToday, 2), "운동까지 하면 어제 🔥가 돌아와요", false],
+      ] as const;
+      add(B, "조립: 아빠 만회 한 줄 = appaRepairHintOf(다섯 경우 — 어학 0·1·2판 × 운동)", cases.every(([g, want, gym]) => g.gym === gym && g.fn === want && g.text === `어제 어학을 놓쳤어요. ${want}`), cases.map(([g]) => g.text).join(" / "));
+    }
+    // 상세만 던지게 — 운동 라벨 표를 만드는 마지막 filter 호출에서만 던진다
+    let calls = 0;
+    let limit = Infinity;
+    const arr = () => {
+      const a: unknown[] = [];
+      a.filter = ((...args: Parameters<unknown[]["filter"]>) => {
+        calls += 1;
+        if (calls >= limit) throw new Error("상세 실패(지어낸 것)");
+        return Array.prototype.filter.apply([], args);
+      }) as typeof a.filter;
+      return a;
+    };
+    const dry = await run({ listWorkoutCycles: async () => arr() });
+    const total = calls;
+    calls = 0;
+    limit = total;
+    const broke = await run({ listWorkoutCycles: async () => arr() });
+    const { recent: _r1, ...a1 } = dry;
+    const { recent: _r2, ...a2 } = broke;
+    add(B, "조립: 상세가 던져도 응답은 나가고 recent만 빠진다(다른 필드 값 불변)", total >= 1 && _r1 !== undefined && _r2 === undefined && JSON.stringify(a1) === JSON.stringify(a2), `filter ${total}회`);
+    console.error = errLog;
+    add(B, "배선: 추가 읽기 없음 — recent 조립 구간에 store 호출 0", !/store\./.test(src("lib/streak-server.ts").split("최근 7일 · 날짜별 이유 · 어제 한 줄(§17-12) — 설명만")[1] ?? "store."), "");
+  };
 }
-console.log(`PASS — 스트릭 ${results.length}개 항목 통과 (실호출 0회).`);
+
+// ---------------------------------------------------------------------------
+void recentAssembly().then(() => {
+  printTable(results);
+  const failed = results.filter((r) => !r.pass);
+  if (failed.length > 0) {
+    console.error(`FAIL — 스트릭 ${failed.length}개 항목 실패.`);
+    process.exit(1);
+  }
+  console.log(`PASS — 스트릭 ${results.length}개 항목 통과 (실호출 0회).`);
+});

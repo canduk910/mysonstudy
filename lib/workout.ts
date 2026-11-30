@@ -1556,20 +1556,33 @@ function keptReasonLabel(r: KeptReason): string {
  * workoutKeptDays와 같은 계산(keptDaysOfCycle)에서 나오므로 "라벨이 있다 ⇔ 오늘이 지킨 날"이다. 던지지 않는다.
  */
 export function workoutStreakTodayLabel(cycles: readonly WorkoutCycleRecord[], todayKst: string): string | null {
-  if (!isDateString(todayKst)) return null;
+  return workoutKeptDayLabels(cycles, todayKst).get(todayKst) ?? null;
+}
+
+/**
+ * 지킨 날 전부 → 이유 라벨(SPEC §17-12 날짜별 이유). **키 집합 = workoutKeptDays(cycles, todayKst)** — 같은 keptDaysOfCycle 한 번에서 나온다.
+ * 지난 날의 라벨은 "그날을 오늘로 넣은" workoutStreakTodayLabel과 같다(자름이 오늘·다음 사건·닫힌 날에만 걸려 그날까지의 답이 변하지 않는다 —
+ * eval:streak이 날마다 대조한다). 날마다 다시 재생하지 않으려고 한 번에 낸다. 던지지 않는다 — 형식 밖 오늘이면 빈 맵.
+ */
+export function workoutKeptDayLabels(cycles: readonly WorkoutCycleRecord[], todayKst: string): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!isDateString(todayKst)) return out;
   const active = pickActiveWorkoutCycle(cycles);
   const ordered = [...(active ? [active] : []), ...cycles.filter((c) => c !== active).sort(compareNewest)];
   // 우선순위는 **사이클을 가로질러** 이유 종류로 정한다(§19-10 사건 > 재측정 끝냄 > 부상 휴식 > 휴식 슬롯 — QA F1).
   // 같은 종류끼리만 활성 → 최신 순. 예: 오늘 닫힌 사이클의 "재측정 ✓"가 새 사이클의 "부상 휴식"을 이긴다.
-  let best: KeptReason | null = null;
+  const best = new Map<string, KeptReason>();
   for (const c of ordered) {
-    const reason = keptDaysOfCycle(c, todayKst).get(todayKst);
-    if (reason && (best === null || KEPT_REASON_RANK[reason.kind] < KEPT_REASON_RANK[best.kind])) best = reason;
+    for (const [d, reason] of keptDaysOfCycle(c, todayKst)) {
+      const cur = best.get(d);
+      if (!cur || KEPT_REASON_RANK[reason.kind] < KEPT_REASON_RANK[cur.kind]) best.set(d, reason);
+    }
   }
-  return best ? keptReasonLabel(best) : null;
+  for (const [d, reason] of best) out.set(d, keptReasonLabel(reason));
+  return out;
 }
 
-/** 지킨 날 이유의 우선순위(작을수록 앞) — keptDaysOfCycle(한 사이클 안)과 workoutStreakTodayLabel(사이클 사이)이 같은 순서 */
+/** 지킨 날 이유의 우선순위(작을수록 앞) — keptDaysOfCycle(한 사이클 안)과 workoutKeptDayLabels(사이클 사이)이 같은 순서 */
 const KEPT_REASON_RANK: Record<KeptReason["kind"], number> = { event: 0, retest_done: 1, injury: 2, slot: 3 };
 
 /**
