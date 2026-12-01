@@ -16,6 +16,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import JaDailyHubCard from "@/components/ja-daily-hub-card";
+import JaWeakCard from "@/components/ja-weak-card";
 import ReviewTodayCard from "@/components/review-today-card";
 
 export const metadata: Metadata = {
@@ -43,6 +44,9 @@ export default function JapaneseHubPage() {
 
       {/* 📅 오늘의 복습(SPEC §23) — 간격 반복 큐 진입. 개수는 마운트 뒤 읽는다 */}
       <ReviewTodayCard area="japanese" tone="adult" />
+
+      {/* 🤔 헷갈린 단어 모음(SPEC §23-12) — 개수는 마운트 뒤 읽는다 */}
+      <JaWeakCard />
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Link href="/japanese/vocab" className="u-entry u-entry-secondary">

@@ -335,6 +335,10 @@ export default function JaDailyHome() {
         </p>
       </section>
 
+      <Link href="/japanese/weak" className="u-btn u-btn-secondary" data-testid="ja-daily-weak-link">
+        🤔 헷갈린 단어 모음 · PDF
+      </Link>
+
       {imports}
     </div>
   );

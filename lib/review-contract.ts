@@ -28,6 +28,15 @@ export interface ReviewQueueResponse {
   failedSources: number;
 }
 
+/** `GET /api/japanese/weak` — 🤔 헷갈린 단어 수(SPEC §23-12, 허브 카드) / 500 `load_failed` */
+export interface JaWeakCountResponse {
+  ok: true;
+  /** 합친 뒤 줄 수(화면의 전체 목록과 같다) */
+  count: number;
+  /** 읽지 못한 출처가 있어 일부만 센 수인가 */
+  partial: boolean;
+}
+
 export interface ReviewRecordRequest {
   area: ReviewArea;
   itemKey: string;

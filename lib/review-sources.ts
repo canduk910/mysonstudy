@@ -83,6 +83,8 @@ export interface ReviewCard {
 export interface ReviewSourceItem {
   card: ReviewCard;
   stats: Omit<ReviewQueueCandidate, "itemKey">;
+  /** 일본어 단어장 예문(있을 때만 실린다) — 🤔 헷갈린 단어 모음(§23-12)만 쓴다. 복습 큐·카드는 보지 않는다 */
+  example?: { ja: string; ko: string; tokens: ReviewRubyToken[] };
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +523,18 @@ export function buildEnglishReviewQuiz(cards: readonly ReviewCard[], books: read
 // 일본어 단어장 단어 (ja-word)
 // ---------------------------------------------------------------------------
 
+/** 저장된 예문 → 실을 예문. 모양이 하나라도 깨졌으면 예문만 뺀다(null) — 여기서 던지면 오늘의 복습의 단어장 출처 전체가 빠진다 */
+function readableExample(raw: unknown): ReviewSourceItem["example"] | null {
+  const ex = raw as { ja?: unknown; ko?: unknown; tokens?: unknown } | null | undefined;
+  if (typeof ex?.ja !== "string" || ex.ja.trim() === "" || typeof ex.ko !== "string" || !Array.isArray(ex.tokens) || ex.tokens.length === 0) return null;
+  const tokens: ReviewRubyToken[] = [];
+  for (const t of ex.tokens as ({ surface?: unknown; reading?: unknown } | null | undefined)[]) {
+    if (typeof t?.surface !== "string" || (t.reading !== null && typeof t.reading !== "string")) return null;
+    tokens.push({ surface: t.surface, reading: t.reading });
+  }
+  return { ja: ex.ja, ko: ex.ko, tokens };
+}
+
 export interface JaVocabBookLike {
   id: string;
   titleKo: string;
@@ -531,6 +545,8 @@ export interface JaVocabBookLike {
     meaningsKo: readonly string[];
     imageEmoji: string | null;
     wordTokens: readonly ReviewRubyToken[];
+    /** 저장 모양을 믿지 않는다 — readableExample이 거른다 */
+    example?: unknown;
   }[];
 }
 
@@ -546,6 +562,7 @@ export function japaneseWordItems(books: readonly JaVocabBookLike[], quizzes: re
       const st = stats.get(word);
       if (!st) continue;
       seen.add(word);
+      const example = readableExample(e.example);
       const kana = e.kana.trim();
       const ko = e.meaningsKo.map((m) => m.trim()).filter(Boolean).slice(0, 3).join(", ");
       out.push({
@@ -565,6 +582,7 @@ export function japaneseWordItems(books: readonly JaVocabBookLike[], quizzes: re
           sourceKo: b.titleKo,
         },
         stats: st,
+        ...(example ? { example } : {}),
       });
     }
   }

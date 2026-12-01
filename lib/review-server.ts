@@ -7,6 +7,7 @@
  *   토익 나만의 답변 섬은 toeic-island(담은 날 기준 입장)로 들어온다(2026-10-03 연결 회차). 엄마의 생활영어는 mom-sentence(끝낸 레슨 기준 입장).
  * - `loadReviewQueue(area, todayKst)` — 출처 전부 → 카드 + 시험 기록 요약 → 일정과 합쳐 오늘 큐(상한 적용). 출처 하나가 실패해도
  *   나머지는 나온다(`failedSources`).
+ * - `loadJaWeakWords()` — 🤔 헷갈린 단어 모음(§23-12). 일정 이력에서 담고, 단어 내용은 위 등록부의 같은 출처에서 읽는다(원본 해석 한 벌).
  * - `recordReview(area, itemKey, outcome)` — 외부(다른 화면·라우트)에서 복습 결과를 기록하는 공개 함수. 항목 키 모양·영역만 보고
  *   원본 존재는 확인하지 않는다(고아 일정은 큐가 무시해서 무해). 같은 날 같은 항목은 `already_today`.
  *
@@ -14,6 +15,7 @@
  */
 
 import { kstTodayString } from "./kst";
+import { buildJaWeakWords, jaWeakKindOfSource, jaWeakSourcesNeeded, type JaWeakSource, type JaWeakWordList } from "./ja-weak-words";
 import { getStore, type StudyStore } from "./store";
 import {
   REVIEW_DAILY_CAP,
@@ -153,22 +155,26 @@ export interface LoadedReviewQueue {
   failedSources: number;
 }
 
+/** 출처들을 읽는다 — 하나가 실패해도 나머지는 나온다(실패는 items null). 오늘 큐와 헷갈린 단어 모음이 같이 쓴다 */
+async function collectReviewSources(regs: readonly ReviewSourceRegistration[], store: StudyStore): Promise<{ kind: ReviewKind; items: ReviewSourceItem[] | null }[]> {
+  const settled = await Promise.allSettled(regs.map((r) => r.collect(store)));
+  return settled.map((r, i) => {
+    if (r.status === "fulfilled") return { kind: regs[i].kind, items: r.value };
+    console.error(`[review] 출처 ${regs[i].kind}를 읽지 못했다 — 그 출처만 빼고 만든다`, r.reason);
+    return { kind: regs[i].kind, items: null };
+  });
+}
+
 /** 오늘 큐 — 페이지(서버 컴포넌트)와 GET 라우트가 같이 쓴다 */
 export async function loadReviewQueue(area: ReviewArea, todayKst: string = kstTodayString(), store: StudyStore = getStore()): Promise<LoadedReviewQueue> {
   const regs = REVIEW_SOURCES[area];
-  const [settled, schedules] = await Promise.all([
-    Promise.allSettled(regs.map((r) => r.collect(store))),
-    store.listReviewSchedules(area),
-  ]);
+  const [collected, schedules] = await Promise.all([collectReviewSources(regs, store), store.listReviewSchedules(area)]);
   const items: ReviewSourceItem[] = [];
   let failedSources = 0;
-  settled.forEach((r, i) => {
-    if (r.status === "fulfilled") items.push(...r.value);
-    else {
-      failedSources += 1;
-      console.error(`[review] 출처 ${regs[i].kind}를 읽지 못했다 — 그 출처만 빼고 큐를 만든다`, r.reason);
-    }
-  });
+  for (const c of collected) {
+    if (c.items !== null) items.push(...c.items);
+    else failedSources += 1;
+  }
   const byKey = new Map<string, ReviewCard>();
   for (const it of items) if (!byKey.has(it.card.itemKey)) byKey.set(it.card.itemKey, it.card);
   const queue = buildReviewQueue({
@@ -186,6 +192,21 @@ export async function loadReviewQueue(area: ReviewArea, todayKst: string = kstTo
     cards: queue.entries.map((e) => byKey.get(e.itemKey)).filter((c): c is ReviewCard => c !== undefined),
     failedSources,
   };
+}
+
+/**
+ * 🤔 헷갈린 단어 모음(§23-12) — 일본어 일정 이력 + 등록부의 같은 원본(읽기 전용). 일정 읽기 실패는 던진다(화면이 오류를 보인다 —
+ * 빈 목록으로 보이면 안 된다). 담을 단어가 있는 출처만 읽는다.
+ */
+export async function loadJaWeakWords(store: StudyStore = getStore()): Promise<JaWeakWordList> {
+  const schedules = await store.listReviewSchedules("japanese");
+  const kinds = jaWeakSourcesNeeded(schedules).map(jaWeakKindOfSource);
+  const collected = await collectReviewSources(REVIEW_SOURCES.japanese.filter((r) => kinds.includes(r.kind)), store);
+  const itemsOf = (source: JaWeakSource): ReviewSourceItem[] | null => {
+    const c = collected.find((x) => x.kind === jaWeakKindOfSource(source));
+    return c ? c.items : [];
+  };
+  return buildJaWeakWords({ schedules, items: { daily: itemsOf("daily"), book: itemsOf("book") } });
 }
 
 export interface RecordReviewResult {

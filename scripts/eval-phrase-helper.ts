@@ -812,6 +812,8 @@ async function runAppChecks(): Promise<CheckResult[]> {
     ["/japanese/dialog/abc", "japanese"],
     ["/japanese/kanji", "japanese"],
     ["/japanese/speaking/abc", "japanese"],
+    ["/japanese/weak", "japanese"],
+    ["/japanese/weak?src=book&judge=forgot&now=1", "japanese"],
     ["/english", "english-kid"],
     ["/english/books", "english-kid"],
     ["/english/vocab", "english-kid"],
@@ -880,6 +882,8 @@ async function runAppChecks(): Promise<CheckResult[]> {
     ["/japanese/vocab/v1", false],
     ["/japanese/vocab/v1/wrong", false],
     ["/japanese/kanji", false],
+    // 🤔 헷갈린 단어 모음(SPEC §23-12) — 읽는 목록이라 시험이 아니다
+    ["/japanese/weak", false],
     ["/english/vocab/v1", false],
     ["/english/vocab/v1/wrong", false],
     ["/english/vocab/wrong", false],

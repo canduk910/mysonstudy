@@ -50,6 +50,7 @@ import {
   toeicTemplateItems,
   toeicIslandItems,
   momSentenceItems,
+  jaN5WordItems,
   islandFrameSkeleton,
   wordUnderscores,
   type QuizSessionLike,
@@ -60,6 +61,19 @@ import {
 import * as reviewSourcesModule from "../lib/review-sources";
 import { REVIEW_QUIZ_CHOICE_COUNT, REVIEW_QUIZ_MIN_CHOICES, isReviewQuizCorrect, reviewQuizOutcome } from "../lib/review-quiz";
 import { DEFAULT_CHOICE_COUNT } from "../lib/vocab-quiz";
+import {
+  JA_WEAK_SORTS,
+  buildJaWeakWords,
+  filterJaWeakWords,
+  jaWeakFilterQuery,
+  jaWeakSelectionRead,
+  jaWeakTally,
+  parseJaWeakFilter,
+  selectJaWeakWords,
+  sortJaWeakWords,
+  type JaWeakFilter,
+  type JaWeakSort,
+} from "../lib/ja-weak-words";
 import { nonEnglishReviewSnapshot } from "./eval-review-fixture";
 import { computeStreak } from "../lib/streak";
 import { kstDateString, kstTodayString, shiftDateString } from "../lib/kst";
@@ -729,8 +743,200 @@ async function recordChecks(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// 15) 일본어 🤔 헷갈린 단어 모음(§23-12, 2026-12-01) — 담기·합치기·원본 없음/읽기 실패·거르기·차례·인쇄 (데이터는 전부 지어낸 것)
+// ---------------------------------------------------------------------------
+async function weakWordChecks(): Promise<void> {
+  const A = "헷갈린 단어";
+  const { loadJaWeakWords } = await import("../lib/review-server");
+  const h = (on: string, judge: ReviewJudge, hintLevel: ReviewHintLevel = 0) => ({ on, at: `${on}T03:00:00.000Z`, hintLevel, judge, step: 0 });
+  const sc = (itemKey: string, history: ReturnType<typeof h>[], over: Partial<ReviewScheduleRecord> = {}): ReviewScheduleRecord => {
+    const p = parseReviewItemKey(itemKey)!;
+    const last = history[history.length - 1] ?? null;
+    return { id: itemKey, area: REVIEW_KIND_AREA[p.kind], kind: p.kind, itemKey, step: 0, dueOn: TODAY, streak: 0, lastJudge: last?.judge ?? null, lastHintLevel: null, lastReviewedOn: last?.on ?? null, reviewCount: history.length, history, createdAt: NOW, updatedAt: NOW, ...over };
+  };
+
+  // ── 담기 조건 ──
+  // 판정 조합 전수(길이 1~3, 3+9+27 = 39) — 독립 참조: got만 있으면 아니고, 횟수는 글자 수
+  const combos: ReviewJudge[][] = JG.flatMap((a) => [[a], ...JG.flatMap((b) => [[a, b], ...JG.map((c) => [a, b, c])])]);
+  const badCombo = combos.filter((js) => {
+    const t = jaWeakTally(sc("ja-word:架空", js.map((j, i) => h(`2026-09-0${i + 1}`, j))));
+    const u = js.filter((j) => j === "unsure").length;
+    const f = js.filter((j) => j === "forgot").length;
+    if (u + f === 0) return t !== null;
+    const lastWeakIdx = js.reduce((m, j, i) => (j === "got" ? m : i), -1);
+    return t === null || t.unsure !== u || t.forgot !== f || t.lastJudge !== js[js.length - 1] || t.lastWeakAt !== `2026-09-0${lastWeakIdx + 1}T03:00:00.000Z`;
+  });
+  add(A, `담기: 판정 조합 ${combos.length}개 전수 — 헷갈림·모름이 한 번이라도 있으면 담고 횟수·마지막 판정·마지막 헷갈린 시각이 맞다`, combos.length === 39 && badCombo.length === 0, badCombo.map((c) => c.join(">")).join(" "));
+  const hint3 = decideReview(null, { area: "japanese", itemKey: "ja-n5-word:x1", outcome: { hintLevel: 3, judge: "got" }, todayKst: TODAY, nowIso: NOW });
+  add(A, "담기: 힌트 3(정답 봄)은 판정이 got이어도 몰랐어요 1회", jaWeakTally(hint3.record)?.forgot === 1 && jaWeakTally(hint3.record)?.unsure === 0);
+  const emptyHist = (lastJudge: ReviewJudge | null) => jaWeakTally(sc("ja-word:架空", [], { lastJudge, lastReviewedOn: "2026-09-05" }));
+  add(A, "담기: 이력이 비면 lastJudge로 1회(unsure·forgot만) · got·null은 안 담음", emptyHist("unsure")?.unsure === 1 && emptyHist("forgot")?.forgot === 1 && emptyHist("forgot")?.lastOn === "2026-09-05" && emptyHist("got") === null && emptyHist(null) === null);
+  add(A, "담기: 이력이 있으면 lastJudge로 더 세지 않는다", jaWeakTally(sc("ja-word:架空", [h("2026-09-01", "unsure")]))?.unsure === 1);
+  const forgot = [h("2026-09-01", "forgot")];
+  add(A, "제외: 한자·은우·토익·엄마 항목은 모르겠다고 했어도 안 담음", ["ja-kanji:架", "en-word:zig", "toeic-expr:zig zag", "toeic-template:zz", "toeic-island:isl-z", "mom-sentence:z1"].every((k) => jaWeakTally(sc(k, forgot)) === null) && jaWeakTally(sc("ja-n5-word:x1", forgot)) !== null);
+  add(A, "이력은 최근 60줄 — 그보다 오래된 헷갈림은 세지 않음", jaWeakTally(normalizeReviewSchedule(sc("ja-word:架空", [h("2026-01-01", "forgot"), ...Array.from({ length: REVIEW_HISTORY_MAX }, (_, i) => h(shiftDateString("2026-02-01", i), "got"))]))!) === null);
+
+  // ── 합치기 — 어댑터 산출(복습 카드와 같은 원본)로 ──
+  const entry = (word: string, kana: string, ko: string[], ex: string | null = null) => ({ word, kana, meaningsKo: ko, imageEmoji: null, wordTokens: [{ surface: word, reading: kana }], ...(ex ? { example: { ja: ex, ko: `${ko[0]} 예문`, tokens: [{ surface: ex, reading: null }] } } : {}) });
+  const books = [
+    { id: "b-old", titleKo: "옛", createdAt: "2026-08-01T00:00:00.000Z", entries: [entry("青空橋", "あおぞらばし", ["옛 뜻"])] },
+    { id: "b-new", titleKo: "새", createdAt: "2026-09-01T00:00:00.000Z", entries: [entry("青空橋", "あおぞらばし", ["푸른 다리"], "青空橋を渡る。"), entry("星海", "ほしうみ", ["별바다"]), entry("架空", "かくう", ["가공"]), entry("試験", "しけん", ["시험"])] },
+  ];
+  const quizzes = [ses("2026-09-02T00:00:00.000Z", [["青空橋", true, true], ["星海", true, true], ["架空", true, true], ["試験", false, true]])];
+  const days = [{ day: 1, words: [{ id: "x1", written: "青空橋", reading: "あおぞらばし", meaningKo: "하늘다리" }, { id: "x2", written: "星海", reading: "せいかい", meaningKo: "별바다" }, { id: "x3", written: "架空", reading: "かくう", meaningKo: "가공" }] }];
+  const sessions = [{ startedAt: "2026-09-01T00:00:00.000Z", finishedAt: "2026-09-01T00:10:00.000Z", vocabAnswers: ["x1", "x2", "x3"].map((wordId) => ({ wordId, correct: true })) }];
+  const items = { daily: jaN5WordItems(days, sessions), book: japaneseWordItems(books, quizzes) };
+  const schedules = [
+    sc("ja-n5-word:x1", [h("2026-09-03", "unsure"), h("2026-09-10", "got")]),
+    sc("ja-word:青空橋", [h("2026-09-04", "forgot"), h("2026-09-08", "unsure")]),
+    sc("ja-n5-word:x2", [h("2026-09-05", "forgot")]),
+    sc("ja-word:星海", [h("2026-09-06", "unsure"), h("2026-09-07", "unsure"), h("2026-09-09", "unsure"), h("2026-09-11", "got")]),
+    sc("ja-n5-word:x3", [h("2026-09-12", "forgot")]),
+    sc("ja-word:架空", [h("2026-09-12", "got")]),
+    sc("ja-kanji:星", forgot),
+    sc("ja-word:消失", forgot),
+  ];
+  const built = buildJaWeakWords({ schedules, items });
+  const row = (word: string, reading: string) => built.words.find((w) => w.word === word && w.reading === reading);
+  const bridge = row("青空橋", "あおぞらばし");
+  add(A, "합치기: 표기+읽기 같음 → 한 줄 · 칩 둘 · 횟수 합 · 마지막 판정은 시각이 늦은 것(오늘의 일본어 9/10 got)", bridge?.sources.join(",") === "daily,book" && bridge.unsure === 2 && bridge.forgot === 1 && bridge.lastJudge === "got" && bridge.lastOn === "2026-09-10" && bridge.lastWeakAt === "2026-09-08T03:00:00.000Z", JSON.stringify(bridge).slice(0, 150));
+  add(A, "합치기: 뜻이 다르면 둘 다 ' / ' · 같은 표기 여러 단어장은 최근 것(§23-5) · 예문은 단어장 쪽", bridge?.meaningKo === "하늘다리 / 푸른 다리" && bridge.example?.ja === "青空橋を渡る。");
+  add(A, "합치기: 표기만 같고 읽기가 다르면 두 줄(뜻이 같아도)", row("星海", "ほしうみ")?.sources.join() === "book" && row("星海", "せいかい")?.sources.join() === "daily" && row("星海", "ほしうみ")?.unsure === 3);
+  add(A, "합치기: 한쪽이 전부 맞혔으면 그쪽은 담기지 않는다(뜻 같으면 한 번) · 예문 없으면 null", row("架空", "かくう")?.sources.join() === "daily" && row("架空", "かくう")?.meaningKo === "가공" && row("架空", "かくう")?.example === null);
+  const later = buildJaWeakWords({ schedules: [sc("ja-n5-word:x1", [h("2026-09-03", "got"), h("2026-09-04", "unsure")]), sc("ja-word:青空橋", [h("2026-09-08", "forgot")])], items }).words;
+  const swapped = buildJaWeakWords({ schedules: [...schedules].reverse(), items });
+  add(A, "합치기: 마지막 판정이 단어장 쪽이면 단어장 것 · 입력 순서가 바뀌어도 같은 산출", later.length === 1 && later[0].lastJudge === "forgot" && later[0].lastOn === "2026-09-08" && JSON.stringify(swapped) === JSON.stringify(built));
+  add(A, "제외: 시험만 틀린 단어(복습 판정 없음)는 없음", !built.words.some((w) => w.word === "試験") && items.book.some((i) => i.card.answer.main === "試験" && i.stats.wrongCount === 1));
+  add(A, "원본 없음: 일정만 있는 단어는 줄을 지어내지 않고 missing 1", built.missing === 1 && built.failed.length === 0 && built.words.length === 4 && !built.words.some((w) => w.word === "消失"));
+  const broken = buildJaWeakWords({ schedules, items: { daily: items.daily, book: null } });
+  add(A, "읽기 실패: 그 출처는 failed · missing에 세지 않음 · 다른 출처 줄은 그대로", broken.failed.join() === "book" && broken.missing === 0 && broken.words.length === 3 && broken.words.every((w) => w.sources.join() === "daily"));
+  add(A, "카드 불변: 예문은 카드 밖(item.example) · 예문이 없으면 키도 없다", !("example" in items.book[0].card) && "example" in items.book[0] && !("example" in items.book[1]) && Object.keys(items.book[0].card).length === 9);
+
+  // ── 서버 조립 — 등록부 재사용(가짜 저장소) ──
+  const calls: string[] = [];
+  const fake = (over: Record<string, unknown> = {}) => {
+    const base: Record<string, () => Promise<unknown>> = {
+      listReviewSchedules: async () => schedules,
+      listJaVocabBooks: async () => books,
+      listAllJaQuizzes: async () => quizzes,
+      listJaDailyContent: async () => days.map((data) => ({ data })),
+      listJaDailySessions: async () => sessions,
+    };
+    const all = { ...base, ...over } as Record<string, (...a: unknown[]) => Promise<unknown>>;
+    return Object.fromEntries(Object.entries(all).map(([k, fn]) => [k, (...a: unknown[]) => (calls.push(`${k}(${a.join()})`), fn(...a))])) as unknown as NonNullable<Parameters<typeof loadJaWeakWords>[0]>;
+  };
+  const loaded = await loadJaWeakWords(fake());
+  add(A, "서버: 등록부 출처로 같은 산출 · 일정은 japanese 영역만 · 한자 원본·쓰기 호출 0", JSON.stringify(loaded) === JSON.stringify(built) && calls.includes("listReviewSchedules(japanese)") && calls.every((c) => c.startsWith("list") && !/Kanji/.test(c)), calls.join(" "));
+  const err = console.error;
+  console.error = () => undefined;
+  const boom = async () => {
+    throw new Error("가짜 읽기 실패");
+  };
+  const part = await loadJaWeakWords(fake({ listJaDailyContent: boom }));
+  const threw = await loadJaWeakWords(fake({ listReviewSchedules: boom })).then(() => false, () => true);
+  console.error = err;
+  add(A, "서버: 원본 읽기 실패 → failed=daily(missing에 안 셈) · 일정 읽기 실패 → 던짐(빈 목록 아님)", part.failed.join() === "daily" && part.missing === 1 && part.words.every((w) => w.sources.join() === "book") && threw);
+  calls.length = 0;
+  const none = await loadJaWeakWords(fake({ listReviewSchedules: async () => [sc("ja-word:架空", [h("2026-09-12", "got")]), sc("ja-kanji:星", forgot)] }));
+  add(A, "서버: 담을 단어가 없으면 원본을 읽지 않는다(허브가 무거워지지 않게)", none.words.length === 0 && none.missing === 0 && calls.join() === "listReviewSchedules(japanese)");
+
+  // ── 거르기·쿼리·차례 ──
+  const base: JaWeakFilter = { src: "all", judge: "all", now: false };
+  const got = (f: Partial<JaWeakFilter>, sort: JaWeakSort = "recent") => selectJaWeakWords(built.words, { ...base, ...f }, sort).map((w) => `${w.word}:${w.reading}`);
+  add(A, "나중에 맞혀도 전체에는 남고 `아직`에서는 빠진다", got({}).includes("青空橋:あおぞらばし") && got({}).includes("星海:ほしうみ") && got({ now: true }).join(" ") === "架空:かくう 星海:せいかい", got({ now: true }).join(" "));
+  add(A, "거르기: 출처(합친 줄은 양쪽에) · 판정(한 번이라도)", got({ src: "daily" }).length === 3 && got({ src: "book" }).length === 2 && got({ judge: "unsure" }).length === 2 && got({ judge: "forgot" }).length === 3);
+  const all: JaWeakFilter[] = (["all", "daily", "book"] as const).flatMap((s) => (["all", "unsure", "forgot"] as const).flatMap((j) => [false, true].map((now) => ({ src: s, judge: j, now }))));
+  // 독립 참조 — 줄마다 출처별 일정 키를 손으로 적고 판정 글자를 직접 센다(합친 값·bySource를 보지 않는다)
+  const keysOf: Record<string, { daily?: string; book?: string }> = {
+    "青空橋|あおぞらばし": { daily: "ja-n5-word:x1", book: "ja-word:青空橋" },
+    "星海|せいかい": { daily: "ja-n5-word:x2" },
+    "星海|ほしうみ": { book: "ja-word:星海" },
+    "架空|かくう": { daily: "ja-n5-word:x3", book: "ja-word:架空" },
+  };
+  const badFilter = all.filter((f) => {
+    const want = Object.entries(keysOf).flatMap(([key, k]) => {
+      const hs = (f.src === "all" ? [k.daily, k.book] : [k[f.src]]).flatMap((ik) => schedules.find((x) => x.itemKey === ik)?.history ?? []);
+      const n = (j: ReviewJudge) => hs.filter((x) => x.judge === j).length;
+      const maxAt = hs.reduce((m, x) => (x.at > m ? x.at : m), "");
+      const last = hs.find((x) => x.at === maxAt);
+      const ok = n("unsure") + n("forgot") > 0 && (f.judge === "all" || n(f.judge) > 0) && (!f.now || last?.judge !== "got");
+      return ok ? [`${key}/${n("unsure")}/${n("forgot")}/${last?.judge}/${last?.on}`] : [];
+    });
+    return JSON.stringify(filterJaWeakWords(built.words, f).map((w) => `${w.key}/${w.unsure}/${w.forgot}/${w.lastJudge}/${w.lastOn}`).sort()) !== JSON.stringify(want.sort());
+  });
+  const roundTrip = all.every((f) => {
+    const q = new URLSearchParams(jaWeakFilterQuery(f));
+    return JSON.stringify(parseJaWeakFilter((k) => q.get(k))) === JSON.stringify(f);
+  });
+  const weird = new URLSearchParams("src=kanji&judge=got&now=true");
+  add(A, `거르기 조합 ${all.length}개 · 쿼리 왕복 · 기본은 빈 쿼리 · 모르는 값은 기본값`, all.length === 18 && badFilter.length === 0 && roundTrip && jaWeakFilterQuery(base) === "" && JSON.stringify(parseJaWeakFilter((k) => weird.get(k))) === JSON.stringify(base));
+  add(A, "차례: 최근에 헷갈린 순(나중에 맞힌 날이 아니라 마지막으로 헷갈린 날) / 많이 헷갈린 순(같으면 표기 → 읽기)", got({}).join(" ") === "架空:かくう 星海:ほしうみ 青空橋:あおぞらばし 星海:せいかい" && got({}, "most").join(" ") === "星海:ほしうみ 青空橋:あおぞらばし 星海:せいかい 架空:かくう", `${got({}).join(" ")} // ${got({}, "most").join(" ")}`);
+  const tie = [..."ウアイ"].map((w) => ({ ...built.words[0], key: w, word: w, reading: w }));
+  add(A, "차례 결정성: 같은 시각·같은 횟수면 표기 순(입력 순서 무관)", JA_WEAK_SORTS.every((s) => sortJaWeakWords(tie, s).map((w) => w.word).join("") === "アイウ" && sortJaWeakWords([...tie].reverse(), s).map((w) => w.word).join("") === "アイウ"));
+
+  // ── 출처별 집계(QA weak-words_1 P2-1) — 합친 줄을 출처로 거르면 그 출처의 값만 ──
+  const mk = (daily: ReturnType<typeof h>[], book: ReturnType<typeof h>[]) => buildJaWeakWords({ schedules: [sc("ja-n5-word:x1", daily), sc("ja-word:青空橋", book)], items }).words;
+  const pick = (ws: ReturnType<typeof mk>, f: Partial<JaWeakFilter>) => filterJaWeakWords(ws, { ...base, ...f });
+  const p1 = mk([h("2026-09-05", "forgot")], [h("2026-09-10", "unsure")]);
+  add(A, "출처별: 단어장 + 몰랐어요 = 단어장에서 몰랐던 것 — 오늘의 일본어에서만 몰랐으면 빠진다(거짓 포함 반례)", p1.length === 1 && pick(p1, { src: "book", judge: "forgot" }).length === 0 && pick(p1, { src: "daily", judge: "unsure" }).length === 0 && pick(p1, { src: "book", judge: "unsure" }).length === 1 && pick(p1, { src: "daily", judge: "forgot" }).length === 1 && pick(p1, { judge: "forgot" }).length === 1);
+  const p2 = mk([h("2026-09-05", "unsure"), h("2026-09-30", "got")], [h("2026-09-20", "forgot")]);
+  add(A, "출처별: 단어장 마지막이 몰랐어요면 단어장 + 아직에 남는다 — 오늘의 일본어에서 나중에 맞혀도(누락 반례), 전체 + 아직에서는 빠진다", pick(p2, { src: "book", now: true }).length === 1 && pick(p2, { src: "daily", now: true }).length === 0 && pick(p2, { now: true }).length === 0);
+  const v1 = pick(p2, { src: "book" })[0];
+  const v2 = pick(p2, { src: "daily" })[0];
+  add(A, "출처별: 보이는 횟수·마지막 판정·날짜·칩·뜻·예문도 그 출처 것 · 전체에서만 합친다", v1.unsure === 0 && v1.forgot === 1 && v1.lastJudge === "forgot" && v1.lastOn === "2026-09-20" && v1.sources.join() === "book" && v1.meaningKo === "푸른 다리" && v1.example !== null && v2.unsure === 1 && v2.forgot === 0 && v2.lastJudge === "got" && v2.lastOn === "2026-09-30" && v2.sources.join() === "daily" && v2.meaningKo === "하늘다리" && v2.example === null && p2[0].sources.length === 2 && p2[0].meaningKo === "하늘다리 / 푸른 다리");
+  // 차례 — 합친 값이면 青空橋가 앞, 단어장 값만 보면 星海가 앞이 되는 두 줄(최근·횟수 둘 다)
+  const p3 = buildJaWeakWords({ schedules: [sc("ja-n5-word:x1", ["2026-09-20", "2026-09-21", "2026-09-22"].map((d) => h(d, "unsure"))), sc("ja-word:青空橋", [h("2026-09-03", "unsure")]), sc("ja-word:星海", [h("2026-09-04", "unsure"), h("2026-09-05", "unsure")])], items }).words;
+  add(A, "출처별: 차례도 그 출처의 날짜·횟수로", JA_WEAK_SORTS.every((s) => selectJaWeakWords(p3, base, s)[0].word === "青空橋" && selectJaWeakWords(p3, { ...base, src: "book" }, s).map((w) => w.word).join() === "星海,青空橋"));
+  const p4 = mk([h("2026-09-05", "unsure")], [h("2026-09-20", "got")]);
+  add(A, "맞췄어요뿐인 출처: 전체의 마지막 판정에만 든다(횟수·칩·뜻·예문 0) · 그 출처로 거르면 없음 · 다른 출처로 거르면 그쪽 판정", p4[0].lastJudge === "got" && p4[0].lastOn === "2026-09-20" && p4[0].unsure === 1 && p4[0].sources.join() === "daily" && p4[0].meaningKo === "하늘다리" && p4[0].example === null && pick(p4, { now: true }).length === 0 && pick(p4, { src: "book" }).length === 0 && pick(p4, { src: "daily", now: true }).length === 1);
+  const p5 = (book: Partial<ReviewScheduleRecord>) => buildJaWeakWords({ schedules: [sc("ja-n5-word:x1", [h("2026-09-05", "unsure")]), sc("ja-word:없는말", [], book)], items });
+  add(A, "맞췄어요뿐인 항목은 원본이 없어도 원본 없음으로 세지 않는다 · 빈 이력 lastJudge=got도 줄을 만들지 않는다", p5({ lastJudge: "got" }).missing === 0 && p5({ lastJudge: "got" }).words.length === 1 && p5({ lastJudge: "forgot" }).missing === 1 && buildJaWeakWords({ schedules: [sc("ja-word:青空橋", [h("2026-09-05", "got")])], items }).words.length === 0);
+  calls.length = 0;
+  const p6 = await loadJaWeakWords(fake({ listReviewSchedules: async () => [sc("ja-n5-word:x1", [h("2026-09-05", "unsure")]), sc("ja-word:青空橋", [h("2026-09-20", "got")])] }));
+  add(A, "서버: 맞췄어요뿐인 출처의 원본도 읽어 마지막 판정에 넣는다", calls.some((c) => c.startsWith("listJaVocabBooks")) && p6.words.length === 1 && p6.words[0].lastJudge === "got");
+
+  // ── 깨진 예문(QA weak-words_1 P2-2) — 예문만 빼고, 복습 카드·큐는 예문이 아예 없을 때와 글자까지 같다 ──
+  const tk = [{ surface: "青空橋だ。", reading: null }];
+  const brokenEx: unknown[] = [undefined, null, "글자", 7, true, [], {}, { ja: "", ko: "", tokens: [] }, { ja: "  ", ko: "x", tokens: tk }, { ja: "あ。", ko: "x" }, { ko: "x", tokens: [] }, { ja: "あ。", ko: "x", tokens: null }, { ja: "あ。", ko: "x", tokens: "あ" }, { ja: "あ。", ko: "x", tokens: [] }, { ja: "あ。", ko: "x", tokens: [null] }, { ja: "あ。", ko: "x", tokens: [{ reading: null }] }, { ja: "あ。", ko: "x", tokens: [{ surface: "あ。", reading: 3 }] }, { ja: "あ。", ko: "x", tokens: [{ surface: "あ。" }] }, { ja: 3, ko: "x", tokens: tk }, { ja: ["あ"], ko: "x", tokens: tk }, { ja: "あ。", ko: null, tokens: tk }];
+  const exBooks = (example: unknown) => [{ ...books[1], entries: [{ ...books[1].entries[0], example }, books[1].entries[1]] }];
+  const bare = JSON.stringify(japaneseWordItems(exBooks(undefined), quizzes));
+  const badEx = brokenEx.filter((x) => {
+    try {
+      return JSON.stringify(japaneseWordItems(exBooks(x), quizzes)) !== bare;
+    } catch {
+      return true;
+    }
+  });
+  add(A, `깨진 예문 ${brokenEx.length}가지: 던지지 않고 예문만 뺀다 — 단어·통계는 예문이 없을 때와 같다`, badEx.length === 0 && JSON.parse(bare).length === 2, badEx.map((x) => JSON.stringify(x)).join(" "));
+  const okEx = japaneseWordItems(exBooks({ ja: "青空橋だ。", ko: "", tokens: tk }), quizzes);
+  add(A, "멀쩡한 예문은 그대로 싣는다(뜻이 빈 글자여도)", JSON.stringify(okEx[0].example) === JSON.stringify({ ja: "青空橋だ。", ko: "", tokens: tk }) && okEx[0].example?.tokens !== tk);
+  const { loadReviewQueue } = await import("../lib/review-server");
+  const queueWith = (x: unknown) => loadReviewQueue("japanese", TODAY, fake({ listJaVocabBooks: async () => exBooks(x), listJaKanji: async () => [], listJaKanjiQuizzes: async () => [] }));
+  const queue0 = await queueWith(undefined);
+  const queues = await Promise.all(brokenEx.map(queueWith));
+  add(A, "깨진 예문: 오늘의 복습 큐 불변(실패 출처 0)", queue0.failedSources === 0 && queue0.cards.some((c) => c.kind === "ja-word") && queues.every((q) => JSON.stringify(q) === JSON.stringify(queue0)), `${queue0.failedSources} ${queue0.cards.length}`);
+
+  // ── 고른 출처를 못 읽었으면 비었다고 하지 않는다 ──
+  add(A, "실패 출처로 거름: 그 출처(또는 전체)는 '다 읽음'이 아니다 — 다른 출처는 다 읽은 것", !jaWeakSelectionRead(["book"], "book") && !jaWeakSelectionRead(["book"], "all") && jaWeakSelectionRead(["book"], "daily") && jaWeakSelectionRead([], "all") && jaWeakSelectionRead([], "book"));
+
+  // ── 화면·인쇄 배선 ──
+  const view = src("../components/ja-weak-view.tsx");
+  const css = src("../components/ja-weak-view.module.css");
+  const page = src("../app/japanese/weak/page.tsx");
+  add(A, "인쇄 목록 = 화면 목록 — 같은 shown 배열을 두 번 그린다(다른 배열·slice 없음)", (view.match(/shown\.map\(/g) ?? []).length === 2 && (view.match(/selectJaWeakWords\(/g) ?? []).length === 1 && !/words\.map\(|\.slice\(|\.sort\(/.test(view));
+  add(A, "화면: 못 읽은 출처로 0개면 '이 조건에 맞는 단어가 없어요'·'0개'를 화면·인쇄 모두 감춘다 · 긴 루비는 칸 안에서만 옆으로", /const unknownEmpty = shown\.length === 0 && !jaWeakSelectionRead\(list\.failed, filter\.src\)/.test(view) && (view.match(/!unknownEmpty && /g) ?? []).length === 3 && /\.text \{[^}]*overflow-x: auto/.test(css) && /\.exampleJa \{[^}]*overflow-x: auto/.test(css));
+  add(A, "인쇄: window.print · 비면 버튼 꺼짐 · 머리글 되풀이 · 줄 안 잘림 · 화면 묶음과 페이지 머리 숨김 · 예문은 체크일 때만", /disabled=\{shown\.length === 0\} onClick=\{\(\) => window\.print\(\)\}/.test(view) && /display: table-header-group/.test(css) && /break-inside: avoid/.test(css) && /\$\{s\.wrap\} print-hide/.test(view) && /<header className="print-hide/.test(page) && /useState\(false\)/.test(view) && /withExample && w\.example/.test(view));
+  add(A, "다른 화면 인쇄 불변: 모듈 CSS에 :global·@page·요소 선택자 없음 · 색은 토큰만", !/:global|@page|#[0-9a-f]{3,6}\b/i.test(css));
+  add(A, "비용·hydration 0: 프리페치·speakQueue·fetch·Date·localStorage 없음 · speak는 🔊 onClick 한 곳", !/prefetchSpeech|speakQueue|fetch\(|new Date|Date\.now|localStorage/.test(view) && (view.match(/speak\(/g) ?? []).length === 1 && /onClick=\{\(\) => w\.speak && speak\(/.test(view));
+  const pure = src("../lib/ja-weak-words.ts");
+  add(A, "번들 경계: 순수 모듈은 타입 import만 · 새 저장 쓰기·AI 0", [...pure.matchAll(/^import (?!type )/gm)].length === 0 && [pure, view, page, src("../components/ja-weak-card.tsx"), src("../app/api/japanese/weak/route.ts")].every((f) => !/from "[^"]*\/ai\/|openai|OPENAI_API_KEY|applyReviewOutcome|recordReview/.test(f)));
+  add(A, "들어가는 길 셋 · 오류 상태 · force-dynamic · 복습 끝 링크는 일본어만", /<JaWeakCard \/>/.test(src("../app/japanese/page.tsx")) && /href="\/japanese\/weak"/.test(src("../components/ja-daily-home.tsx")) && /summaryLink=\{\{ href: "\/japanese\/weak"/.test(src("../app/japanese/review/page.tsx")) && ["toeic", "mom", "english"].every((a) => !/summaryLink|japanese\/weak/.test(src(`../app/${a}/review/page.tsx`))) && /data-testid="ja-weak-error"/.test(page) && /dynamic = "force-dynamic"/.test(page));
+}
+
+// ---------------------------------------------------------------------------
 void (async () => {
 await recordChecks();
+await weakWordChecks();
 
 console.log("");
 console.log("| 결과 | 영역 | 점검 항목 | 상세 |");

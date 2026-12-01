@@ -89,6 +89,7 @@ export default function ReviewRunner({
   failedSources,
   backHref,
   backLabel,
+  summaryLink,
 }: {
   area: ReviewArea;
   tone: Tone;
@@ -99,6 +100,8 @@ export default function ReviewRunner({
   failedSources: number;
   backHref: string;
   backLabel: string;
+  /** 끝 요약의 추가 링크(일본어 — 🤔 헷갈린 단어 모음, §23-12). 없으면 그리지 않는다 */
+  summaryLink?: { href: string; label: string };
 }) {
   usePhraseHelperBlock(); // 복습(떠올리기) 중에는 표현 도우미를 띄우지 않는다(SPEC §22-3)
   const t = TEXT[tone];
@@ -213,6 +216,11 @@ export default function ReviewRunner({
         <Link href={backHref} className="u-btn u-btn-primary">
           {backLabel}
         </Link>
+        {summaryLink && (
+          <Link href={summaryLink.href} className="u-btn u-btn-secondary" data-testid="review-summary-link">
+            {summaryLink.label}
+          </Link>
+        )}
       </section>
     );
   }

@@ -38,6 +38,7 @@ export default async function ReviewPage() {
         failedSources={q.failedSources}
         backHref="/japanese"
         backLabel="일본어로 돌아가기"
+        summaryLink={{ href: "/japanese/weak", label: "🤔 헷갈린 단어 모음 · PDF" }}
       />
     </main>
   );

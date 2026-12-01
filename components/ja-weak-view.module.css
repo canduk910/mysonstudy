@@ -1,0 +1,211 @@
+/* 🤔 헷갈린 단어 모음 (SPEC §23-12) — 색·크기는 globals.css 토큰만. 인쇄 규칙은 이 화면의 .sheet에만 걸린다(다른 화면 인쇄에 영향 없음). */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.filterLabel {
+  flex: none;
+  width: 32px;
+  color: var(--ink-3);
+  font-size: var(--fs-caption);
+}
+.opt {
+  min-height: var(--tap-min);
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-box);
+  background: var(--bg);
+  color: var(--ink-2);
+  font-size: var(--fs-vocab-easy);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+.optOn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--tap-min);
+  color: var(--ink-2);
+  font-size: var(--fs-vocab-easy);
+  cursor: pointer;
+}
+.printBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.warn {
+  color: var(--danger);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg);
+}
+.head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  /* 루비 한 토큰은 줄을 바꾸지 않는다(ja-ruby) — 화면보다 길면 이 칸 안에서만 옆으로 민다 */
+  overflow-x: auto;
+}
+.word {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--fs-question-en);
+  font-weight: var(--fw-bold);
+}
+.reading {
+  margin-left: 8px;
+  color: var(--ink-2);
+  font-size: var(--fs-vocab-pron);
+  font-weight: var(--fw-medium);
+}
+.speak {
+  flex: none;
+  width: var(--tap-min);
+  height: var(--tap-min);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-box);
+  background: var(--bg);
+  font-size: var(--fs-section-title);
+  cursor: pointer;
+}
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.counts {
+  color: var(--ink);
+  font-size: var(--fs-vocab-easy);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+.example {
+  border-top: 1px solid var(--line);
+}
+.exampleSummary {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap-min);
+  color: var(--ink-2);
+  font-size: var(--fs-vocab-easy);
+  cursor: pointer;
+}
+.exampleSummary::before {
+  content: "▸";
+  margin-right: 8px;
+}
+.example[open] .exampleSummary::before {
+  content: "▾";
+}
+.exampleJa {
+  margin: 0;
+  overflow-x: auto;
+  color: var(--ink);
+  font-size: var(--fs-vocab-example);
+}
+
+/* 인쇄 표 — 화면에서는 없다 */
+.sheet {
+  display: none;
+}
+
+@media print {
+  .sheet {
+    display: block;
+  }
+  .sheetMeta {
+    margin: 4px 0 0;
+    color: var(--ink-2);
+    font-size: var(--fs-vocab-easy);
+  }
+  .table {
+    margin-top: 12px;
+    table-layout: fixed;
+    color: var(--ink);
+    font-size: var(--fs-vocab-example);
+    font-weight: var(--fw-medium);
+    line-height: var(--lh-body);
+  }
+  /* 머리글은 쪽마다 되풀이, 줄은 쪽 사이에서 잘리지 않게 */
+  .table thead {
+    display: table-header-group;
+  }
+  .table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .table td {
+    padding: 6px 8px;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  .colNo {
+    width: 9%;
+  }
+  .colWord {
+    width: 21%;
+  }
+  .colReading {
+    width: 21%;
+  }
+  .colCounts {
+    width: 17%;
+  }
+  /* 본문 글꼴 스택은 한글 글꼴이 한자를 먼저 채워 한 낱말 안에 한국·일본 글리프가 섞인다 — lang=ja 칸은 기기의 일본어 글꼴 하나로 */
+  .table :lang(ja) {
+    font-family: sans-serif;
+  }
+  .table .cellWord {
+    font-size: var(--fs-vocab-meaning);
+    font-weight: var(--fw-bold);
+  }
+  .sheetExample {
+    display: flex;
+    flex-direction: column;
+    margin-top: 2px;
+    color: var(--ink-2);
+    font-size: var(--fs-vocab-easy);
+    font-weight: var(--fw-light);
+  }
+}
