@@ -6,6 +6,7 @@
 
 import type { Metadata } from "next";
 import Link from "next/link";
+import { EnTalkHubCard, MyStreaks } from "@/components/my-streaks";
 
 export const metadata: Metadata = {
   title: "은우의 습관 · 은우학습",
@@ -22,6 +23,9 @@ export default function EunwooHubPage() {
         <h1 className="t-book-title mt-4">🧒 은우의 습관</h1>
         <p className="t-lead mt-1">과목을 골라 주세요.</p>
       </header>
+
+      {/* 내 스트릭(SPEC §28-3) — 진행 중·완강 구독 + 🛒 마켓. 허브는 정적이라 클라이언트 조각이 마운트 뒤 읽는다 */}
+      <MyStreaks person="eunwoo" />
 
       <div className="grid gap-3 sm:grid-cols-2">
         <Link href="/english" className="u-entry u-entry-primary">
@@ -45,6 +49,9 @@ export default function EunwooHubPage() {
             다시 재생 3막으로 설명해요. 답은 검산을 거쳐 보여 줘요.
           </span>
         </Link>
+
+        {/* 🗽 매일 영어회화(SPEC §28-3) — 세 허브 모두의 과목 목록에 */}
+        <EnTalkHubCard person="eunwoo" />
       </div>
     </main>
   );

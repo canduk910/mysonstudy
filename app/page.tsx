@@ -52,12 +52,21 @@ export default function PersonPickerPage() {
         </Link>
 
         {/* 가족 보드 — 오늘·이번 주·쉬는 날 카드·가족 연속일(가족 스트릭 강화), 한 줄 전체 */}
-        <Link href="/family" className="u-entry u-entry-secondary sm:col-span-3">
+        <Link href="/family" className="u-entry u-entry-secondary sm:col-span-2">
           <span className="u-entry-icon" aria-hidden>
             👪
           </span>
           <span className="u-entry-title">가족 보드</span>
           <span className="u-entry-desc">오늘 누가 했는지, 이번 주 불꽃과 쉬는 날 카드, 가족 연속일을 한눈에 봐요.</span>
+        </Link>
+
+        {/* 🛒 스트릭 마켓(SPEC §28-3) — 가족 보드 옆 카드. 일정(30~200일)에 맞춰 스트릭을 구독하고 가족별 완강을 본다 */}
+        <Link href="/market" className="u-entry u-entry-secondary" data-testid="home-market">
+          <span className="u-entry-icon" aria-hidden>
+            🛒
+          </span>
+          <span className="u-entry-title">스트릭 마켓</span>
+          <span className="u-entry-desc">일정에 맞춰 스트릭을 구독하고, 가족별 완강을 봐요.</span>
         </Link>
       </div>
     </main>

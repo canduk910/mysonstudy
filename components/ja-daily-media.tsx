@@ -29,8 +29,10 @@ export function pauseAllMedia(except?: HTMLMediaElement | null): void {
   }
 }
 
-/** key → object URL(없으면 null). 읽는 동안은 키가 없다(undefined) */
-export function useJaAudioUrls(keys: readonly string[]): Record<string, string | null> {
+/** key → object URL(없으면 null). 읽는 동안은 키가 없다(undefined).
+ *  get = 트랙을 꺼낼 보관소(기본 일본어 `eunwoo-ja-audio` — 🗽 영어회화는 `eunwoo-en-talk-audio`의 getEnTalkAudioTrack, SPEC §28-5).
+ *  모듈 수준 함수를 넘긴다(렌더마다 새 함수면 다시 읽는다). */
+export function useJaAudioUrls(keys: readonly string[], get: (key: string) => Promise<{ blob: Blob } | null> = getJaAudioTrack): Record<string, string | null> {
   const sig = [...new Set(keys)].sort().join("\n");
   const [urls, setUrls] = useState<Record<string, string | null>>({});
   useEffect(() => {
@@ -43,7 +45,7 @@ export function useJaAudioUrls(keys: readonly string[]): Record<string, string |
       for (const k of list) {
         let url: string | null = null;
         try {
-          const t = await getJaAudioTrack(k);
+          const t = await get(k);
           if (t && t.blob.size > 0) url = URL.createObjectURL(t.blob);
         } catch {
           url = null;
@@ -62,7 +64,7 @@ export function useJaAudioUrls(keys: readonly string[]): Record<string, string |
       alive = false;
       for (const u of made) URL.revokeObjectURL(u);
     };
-  }, [sig]);
+  }, [sig, get]);
   return urls;
 }
 

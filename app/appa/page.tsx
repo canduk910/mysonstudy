@@ -6,6 +6,7 @@
 
 import type { Metadata } from "next";
 import Link from "next/link";
+import { EnTalkHubCard, MyStreaks } from "@/components/my-streaks";
 
 export const metadata: Metadata = {
   title: "아빠의 습관 · 은우학습",
@@ -23,7 +24,10 @@ export default function AppaHubPage() {
         <p className="t-lead mt-1">과목을 골라 주세요.</p>
       </header>
 
-      {/* 일본어·영어가 윗줄, 운동이 아랫줄 한 칸 전체(sm:col-span-2) — 예전 홈의 아빠 줄 그대로 */}
+      {/* 내 스트릭(SPEC §28-3) — 진행 중·완강 구독 + 🛒 마켓. 허브는 정적이라 클라이언트 조각이 마운트 뒤 읽는다 */}
+      <MyStreaks person="appa" />
+
+      {/* 일본어·영어가 윗줄, 운동·🗽 영어회화가 아랫줄(2026-12-03 — 영어회화 카드가 생겨 운동이 한 칸 전체를 쓰지 않는다) */}
       <div className="grid gap-3 sm:grid-cols-2">
         <Link href="/japanese" className="u-entry u-entry-secondary">
           <span className="u-entry-icon" aria-hidden>
@@ -45,7 +49,7 @@ export default function AppaHubPage() {
           </span>
         </Link>
 
-        <Link href="/workout" className="u-entry u-entry-secondary sm:col-span-2">
+        <Link href="/workout" className="u-entry u-entry-secondary">
           <span className="u-entry-icon" aria-hidden>
             💪
           </span>
@@ -54,6 +58,9 @@ export default function AppaHubPage() {
             러시안 파이터 풀업·푸시업 사다리 — 오늘 할 세트를 계산해 주고, 기록하면 다음 날을 정해요.
           </span>
         </Link>
+
+        {/* 🗽 매일 영어회화(SPEC §28-3) — 세 허브 모두의 과목 목록에 */}
+        <EnTalkHubCard person="appa" />
       </div>
     </main>
   );

@@ -905,7 +905,7 @@ async function runAppChecks(): Promise<CheckResult[]> {
   const helperPages = pages.filter((f) => phraseHelperModeForPath(routeOf(f)) !== null);
   const noHelper = pages.filter((f) => phraseHelperModeForPath(routeOf(f)) === null).map(routeOf);
   add(
-    "도우미가 없는 페이지 = 홈·사람 고르기(은우·엄마·아빠)·가족 보드·수학·운동·엄마의 생활영어·잠금 화면뿐",
+    "도우미가 없는 페이지 = 홈·사람 고르기(은우·엄마·아빠)·가족 보드·수학·운동·엄마의 생활영어·잠금 화면·🛒 스트릭 마켓·🗽 매일 영어회화(사람 허브 아래)뿐",
     noHelper.every(
       (r) =>
         r === "/" ||
@@ -918,7 +918,10 @@ async function runAppChecks(): Promise<CheckResult[]> {
         r === "/workout" ||
         r === "/mom" ||
         r.startsWith("/mom/") ||
-        r === "/unlock",
+        r === "/unlock" ||
+        // 2026-12-03 SPEC §28 — 마켓(가족 공용)·영어회화(/{사람}/en-talk…, 사람 허브 아래라 도우미 모드 없음 — 🎤는 연습이지 시험이 아니다)
+        r === "/market" ||
+        /^\/(eunwoo|mama|appa)\/en-talk(\/|$)/.test(r),
     ) && helperPages.length > 30,
     noHelper.join(", "),
   );

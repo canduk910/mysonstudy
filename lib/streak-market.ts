@@ -1,0 +1,439 @@
+/**
+ * lib/streak-market.ts — 🛒 스트릭 마켓(SPEC §28-1·§28-2). **순수** — 카탈로그·구독 결정·완강 진도 파생.
+ *
+ * - 카탈로그 `STREAK_MARKET_CATALOG`(코드 상수 — §28-1 표가 원문 정의처). 일정은 `STREAK_MARKET_PLANS`의 부분집합.
+ * - 구독 레코드 `StreakSubscriptionRecord`(컬렉션 `streakSubscriptions`, §28-2) — 정규화 `normalizeStreakSubscription`(두 백엔드 공용).
+ * - 결정 `decideSubscribe`·`decideStop`·`decideFinalize` — 저장 계층이 원자 단위(파일 mutate·Firestore 트랜잭션) **안에서** 부른다(app-patterns §5).
+ *   §28-11 1: 완강·중단은 끝날 때 구독 문서에 확정 저장하고, 409·중단 판정은 **구독 문서만으로** 한다(기록 읽기에 기대지 않는다).
+ * - 진도 `marketProgress(sub, keptDays, today)` — 완강은 저장하지 않고 파생한다. keptDays는 **스트릭 조립(lib/streak-server)이 이미 만든**
+ *   그 사람·그 코스의 한 판 날짜 집합(둘째 판정 금지 — §28-1). 모르면 null → `known:false`(0으로 단정하지 않는다).
+ *
+ * ⚠️ 런타임 import는 순수 모듈(./kst·./person-area)뿐 — 화면이 값으로 import하고 eval이 그대로 부른다.
+ */
+
+import { kstDateString, shiftDateString } from "./kst";
+import { PERSON_HUB_HREF, type Person } from "./person-area";
+
+// ---------------------------------------------------------------------------
+// 카탈로그(§28-1)
+// ---------------------------------------------------------------------------
+
+export const STREAK_MARKET_PLANS = [30, 60, 90, 120, 200] as const;
+export type MarketPlanDays = (typeof STREAK_MARKET_PLANS)[number];
+
+export const MARKET_COURSE_IDS = ["en-talk", "ja-daily", "mom-english", "workout", "eunwoo-english"] as const;
+export type MarketCourseId = (typeof MARKET_COURSE_IDS)[number];
+
+/** 표 열 순서(§28-3 — 아빠·엄마·은우) */
+export const MARKET_PEOPLE: readonly Person[] = ["appa", "mama", "eunwoo"];
+
+export interface MarketCourse {
+  id: MarketCourseId;
+  emoji: string;
+  nameKo: string;
+  /** 한 줄 설명 */
+  descKo: string;
+  /** 그날 "한 판"(완강 진도 하루) */
+  dailyKo: string;
+  persons: readonly Person[];
+  plans: readonly number[];
+  defaultPlan: number;
+}
+
+export const STREAK_MARKET_CATALOG: readonly MarketCourse[] = [
+  {
+    id: "en-talk",
+    emoji: "🗽",
+    nameKo: "매일 영어회화",
+    descKo: "하루 한 회차 — 오늘의 표현·듣기·따라 말하기·🎤 말하기 체크.",
+    dailyKo: "영어회화 한 회차",
+    persons: ["appa", "mama", "eunwoo"],
+    plans: [30, 60, 90, 120, 200],
+    defaultPlan: 90,
+  },
+  {
+    id: "ja-daily",
+    emoji: "🗓️",
+    nameKo: "오늘의 일본어",
+    descKo: "회화·N5 단어·청해/모의고사·복습을 하루 30분.",
+    dailyKo: "오늘의 일본어 한 회차",
+    persons: ["appa"],
+    plans: [30, 60, 90],
+    defaultPlan: 90,
+  },
+  {
+    id: "mom-english",
+    emoji: "💬",
+    nameKo: "엄마의 생활영어",
+    descKo: "소리 블록 1년 과정 — 하루 레슨과 주간 테스트.",
+    dailyKo: "레슨 또는 주간 테스트 하나",
+    persons: ["mama"],
+    plans: [30, 60, 90, 120, 200],
+    defaultPlan: 200,
+  },
+  {
+    id: "workout",
+    emoji: "💪",
+    nameKo: "러시안 파이터",
+    descKo: "풀업·푸시업 사다리 루틴을 지킨 날(계획된 쉬는 날 포함 · 부상 휴식만 한 날은 세지 않아요).",
+    dailyKo: "루틴을 지킨 날",
+    persons: ["appa"],
+    plans: [30, 60, 90, 120, 200],
+    defaultPlan: 30,
+  },
+  {
+    id: "eunwoo-english",
+    emoji: "📗",
+    nameKo: "은우 영어",
+    descKo: "단어장 시험·자유대화·오늘의 복습 중 한 판.",
+    dailyKo: "은우 영어 한 판",
+    persons: ["eunwoo"],
+    plans: [30, 60, 90, 120, 200],
+    defaultPlan: 30,
+  },
+];
+
+export function isMarketCourseId(v: unknown): v is MarketCourseId {
+  return typeof v === "string" && (MARKET_COURSE_IDS as readonly string[]).includes(v);
+}
+
+export function marketCourseOf(id: string): MarketCourse | null {
+  return STREAK_MARKET_CATALOG.find((c) => c.id === id) ?? null;
+}
+
+/** 코스 화면 — 영어회화는 그 사람의 영어회화 홈, 나머지는 기존 영역 화면(§28-3) */
+export function marketCourseHref(courseId: MarketCourseId, person: Person): string {
+  switch (courseId) {
+    case "en-talk":
+      return `${PERSON_HUB_HREF[person]}/en-talk`;
+    case "ja-daily":
+      return "/japanese/daily";
+    case "mom-english":
+      return "/mom";
+    case "workout":
+      return "/workout";
+    case "eunwoo-english":
+      return "/english";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 구독 레코드(§28-2 · §28-11 1 — 완강·중단은 끝날 때 확정 저장)
+// ---------------------------------------------------------------------------
+
+export const MARKET_SUB_STATUSES = ["active", "completed", "stopped"] as const;
+export type MarketSubStatus = (typeof MARKET_SUB_STATUSES)[number];
+
+export interface StreakSubscriptionRecord {
+  id: string;
+  person: Person;
+  courseId: MarketCourseId;
+  planDays: number;
+  /** 구독한 날(KST YYYY-MM-DD) */
+  startDay: string;
+  /** active = 진행 중 · completed = 완강/목표 달성 확정 · stopped = 중단 확정(§28-11 1) */
+  status: MarketSubStatus;
+  createdAt: string;
+  stoppedAt: string | null;
+  /** 확정한 완강일(completed만) */
+  completedOn: string | null;
+  /** 확정한 한 날 수(completed·stopped만 — active는 null, 진행 중엔 파생). 중단 때 기록을 못 읽었으면 null */
+  doneDays: number | null;
+}
+
+const PEOPLE_SET = new Set<string>(["eunwoo", "mama", "appa"]);
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 두 백엔드 공용 정규화 — 던지지 않는다. 깨진 레코드(사람·코스·일정·시작일)는 null(버린다). 모든 필드를 채운다(undefined 없음) */
+export function normalizeStreakSubscription(raw: unknown, idHint?: string): StreakSubscriptionRecord | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === "string" && r.id !== "" ? r.id : (idHint ?? "");
+  if (id === "") return null;
+  if (typeof r.person !== "string" || !PEOPLE_SET.has(r.person)) return null;
+  if (!isMarketCourseId(r.courseId)) return null;
+  const planDays = Number(r.planDays);
+  if (!Number.isInteger(planDays) || planDays < 1) return null;
+  if (typeof r.startDay !== "string" || !DAY_RE.test(r.startDay)) return null;
+  const status: MarketSubStatus = r.status === "stopped" ? "stopped" : r.status === "completed" ? "completed" : "active";
+  const doneRaw = Number(r.doneDays);
+  const doneDays = status !== "active" && r.doneDays !== null && r.doneDays !== undefined && Number.isInteger(doneRaw) && doneRaw >= 0 ? Math.min(doneRaw, planDays) : status === "completed" ? planDays : null;
+  return {
+    id,
+    person: r.person as Person,
+    courseId: r.courseId,
+    planDays,
+    startDay: r.startDay,
+    status,
+    createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
+    stoppedAt: status === "stopped" && typeof r.stoppedAt === "string" ? r.stoppedAt : null,
+    completedOn: status === "completed" && typeof r.completedOn === "string" && DAY_RE.test(r.completedOn) ? r.completedOn : null,
+    doneDays,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 구독 결정(원자 단위 안에서 — 구독 문서만 본다, §28-11 1)
+// ---------------------------------------------------------------------------
+
+export interface MarketSubscribeInput {
+  person: Person;
+  courseId: MarketCourseId;
+  planDays: number;
+}
+
+export type SubscribeDecision =
+  | { kind: "invalid"; messageKo: string }
+  | { kind: "already_active"; existing: StreakSubscriptionRecord }
+  | { kind: "ok"; record: StreakSubscriptionRecord };
+
+/** 대상·일정이 카탈로그에 있나(라우트 zod가 형식을, 이것이 카탈로그 관계를 본다) */
+export function validateSubscribeInput(input: MarketSubscribeInput): string | null {
+  const course = marketCourseOf(input.courseId);
+  if (!course) return "없는 코스예요.";
+  if (!course.persons.includes(input.person)) return "이 코스는 그 사람이 구독할 수 없어요.";
+  if (!course.plans.includes(input.planDays)) return "그 일정은 이 코스에 없어요.";
+  return null;
+}
+
+/** 같은 사람·코스에 status active 문서가 있으면 409 — 기록 읽기에 기대지 않는다 */
+export function decideSubscribe(
+  input: MarketSubscribeInput,
+  existing: readonly StreakSubscriptionRecord[],
+  ctx: { todayKst: string; nowIso: string; newId: string },
+): SubscribeDecision {
+  const bad = validateSubscribeInput(input);
+  if (bad) return { kind: "invalid", messageKo: bad };
+  const cur = existing.find((s) => s.person === input.person && s.courseId === input.courseId && s.status === "active");
+  if (cur) return { kind: "already_active", existing: cur };
+  return {
+    kind: "ok",
+    record: {
+      id: ctx.newId,
+      person: input.person,
+      courseId: input.courseId,
+      planDays: input.planDays,
+      startDay: ctx.todayKst,
+      status: "active",
+      createdAt: ctx.nowIso,
+      stoppedAt: null,
+      completedOn: null,
+      doneDays: null,
+    },
+  };
+}
+
+export type StopDecision =
+  | { kind: "not_found" }
+  | { kind: "completed"; record: StreakSubscriptionRecord }
+  /** 이미 중단 — 같은 결과를 돌려주는 멱등 200(쓰지 않는다) */
+  | { kind: "already_stopped"; record: StreakSubscriptionRecord }
+  | { kind: "ok"; record: StreakSubscriptionRecord };
+
+/**
+ * 중단 — 구독 문서만으로 판정(완강 확정 문서는 409, 이미 중단은 멱등). doneDays는 원자 단위 밖에서 파생해 넘긴 "중단일 전날까지 한 날 수"
+ * (판정이 아니라 기록할 값 — §28-11 1·3). 기록을 못 읽었으면 null 그대로 적는다(0으로 단정하지 않는다 — 화면은 "?").
+ */
+export function decideStop(sub: StreakSubscriptionRecord | null, ctx: { nowIso: string; doneDays: number | null }): StopDecision {
+  if (!sub) return { kind: "not_found" };
+  if (sub.status === "completed") return { kind: "completed", record: sub };
+  if (sub.status === "stopped") return { kind: "already_stopped", record: sub };
+  return { kind: "ok", record: { ...sub, status: "stopped", stoppedAt: ctx.nowIso, doneDays: ctx.doneDays === null ? null : Math.max(0, Math.min(sub.planDays, Math.floor(ctx.doneDays))), completedOn: null } };
+}
+
+export type FinalizeDecision = { kind: "noop"; record: StreakSubscriptionRecord | null } | { kind: "ok"; record: StreakSubscriptionRecord };
+
+/** 완강 확정(조건부) — 아직 active일 때만 completed로 고정. 이미 확정됐으면 쓰지 않는다(§28-11 1) */
+export function decideFinalize(sub: StreakSubscriptionRecord | null, completedOn: string): FinalizeDecision {
+  if (!sub || sub.status !== "active" || !DAY_RE.test(completedOn)) return { kind: "noop", record: sub };
+  return { kind: "ok", record: { ...sub, status: "completed", completedOn, doneDays: sub.planDays, stoppedAt: null } };
+}
+
+// ---------------------------------------------------------------------------
+// 진도 파생(§28-2 · §28-11 2·3)
+// ---------------------------------------------------------------------------
+
+export type MarketProgressStatus = "active" | "completed" | "stopped";
+
+export interface MarketProgress {
+  /** 그 사람·그 종류 기록을 읽었나 — false면 진행 중 숫자는 null(0으로 단정하지 않는다). 확정 문서(완강·중단)는 늘 true */
+  known: boolean;
+  /** 한 날 수(진행 중 = 파생, 완강·중단 = 확정값) */
+  doneDays: number | null;
+  planDays: number;
+  /** 완강일 — 확정값, 또는 진행 중인데 파생으로 처음 확인된 날(호출측이 확정 저장한다) */
+  completedOn: string | null;
+  status: MarketProgressStatus;
+  /** 오늘 또는 어제에서 끝나는 한 날 연속(완강했으면 완강일 기준). 모르면 null */
+  currentRun: number | null;
+  /** 마지막으로 한 날 */
+  lastDay: string | null;
+  /** 오늘 했나 */
+  doneToday: boolean | null;
+}
+
+/**
+ * 진도(순수). 한 날 = startDay 이후(포함) 그 코스 한 판 ≥ 1인 KST 날짜(🧊·🔁로 메운 날 제외 — keptDays 이름이지만 입력은 한 판 날짜다).
+ * 완강·중단 문서는 확정값을 그대로 낸다(뒤늦은 기록 변화에 흔들리지 않는다). 진행 중은 오늘까지 파생, planDays째 날이 completedOn
+ * (그 뒤 날은 세지 않는다 — 호출측이 이 값을 보고 decideFinalize로 확정한다). 진도는 달력이 아니라 한 날 수다.
+ */
+export function marketProgress(sub: StreakSubscriptionRecord, keptDays: Iterable<string> | null, today: string, skipDays?: ReadonlySet<string> | null): MarketProgress {
+  const days = keptDays === null ? null : [...new Set(keptDays)].filter((d) => d >= sub.startDay && d <= today).sort();
+  const skip = skipDays ?? new Set<string>();
+  // 연속 — anchor에서 거꾸로. skip 날(운동 부상 휴식 — §28-11 8·11)은 세지도 끊지도 않고 건너뛴다. allowYesterday면 anchor(오늘)가 아직이어도 한 번 봐준다
+  const runEndingAt = (set: Set<string>, anchor: string, allowYesterday: boolean): number => {
+    let at = anchor;
+    let n = 0;
+    let grace = allowYesterday;
+    while (at >= sub.startDay) {
+      if (set.has(at)) n += 1;
+      else if (skip.has(at)) {
+        /* 건너뜀 */
+      } else if (grace && at === anchor) {
+        /* 오늘 아직 — 어제부터 */
+      } else break;
+      grace = false;
+      at = shiftDateString(at, -1);
+    }
+    return n;
+  };
+  if (sub.status === "completed") {
+    const set = new Set((days ?? []).filter((d) => !sub.completedOn || d <= sub.completedOn));
+    return {
+      known: true,
+      doneDays: sub.doneDays ?? sub.planDays,
+      planDays: sub.planDays,
+      completedOn: sub.completedOn,
+      status: "completed",
+      currentRun: days !== null && sub.completedOn ? runEndingAt(set, sub.completedOn, false) : null,
+      lastDay: sub.completedOn,
+      doneToday: sub.completedOn === today,
+    };
+  }
+  if (sub.status === "stopped") {
+    const stopDay = sub.stoppedAt ? kstDateString(sub.stoppedAt) : today;
+    const inclusive = marketStopCountsStopDay(sub.courseId);
+    const before = (days ?? []).filter((d) => (inclusive ? d <= stopDay : d < stopDay));
+    return {
+      known: true,
+      doneDays: sub.doneDays,
+      planDays: sub.planDays,
+      completedOn: null,
+      status: "stopped",
+      currentRun: 0,
+      lastDay: days !== null ? (before[before.length - 1] ?? null) : null,
+      doneToday: false,
+    };
+  }
+  if (days === null) {
+    return { known: false, doneDays: null, planDays: sub.planDays, completedOn: null, status: "active", currentRun: null, lastDay: null, doneToday: null };
+  }
+  const completed = days.length >= sub.planDays;
+  const counted = completed ? days.slice(0, sub.planDays) : days;
+  const completedOn = completed ? counted[counted.length - 1] : null;
+  const set = new Set(counted);
+  return {
+    known: true,
+    doneDays: counted.length,
+    planDays: sub.planDays,
+    completedOn,
+    status: completed ? "completed" : "active",
+    currentRun: completedOn ? runEndingAt(set, completedOn, false) : runEndingAt(set, today, true),
+    lastDay: counted[counted.length - 1] ?? null,
+    doneToday: set.has(today),
+  };
+}
+
+/**
+ * 중단일 당일을 세는 코스인가 — 영어회화는 구독 id로 묶여 같은 날 재구독해도 겹쳐 세지 않으므로 **당일까지**(§28-11 11),
+ * 래퍼(기존 영역 기록을 날짜로 읽는다)는 같은 날 새 구독과 겹치지 않게 **전날까지**(§28-11 3).
+ */
+export function marketStopCountsStopDay(courseId: MarketCourseId): boolean {
+  return courseId === "en-talk";
+}
+
+/** 중단할 때 적을 한 날 수 — 래퍼는 stoppedAt KST 날짜의 전날까지, 영어회화는 그날까지(marketStopCountsStopDay). 모르면 null */
+export function marketDoneDaysBeforeStop(sub: StreakSubscriptionRecord, keptDays: Iterable<string> | null, stopDayKst: string): number | null {
+  if (keptDays === null) return null;
+  const inclusive = marketStopCountsStopDay(sub.courseId);
+  const n = [...new Set(keptDays)].filter((d) => d >= sub.startDay && (inclusive ? d <= stopDayKst : d < stopDayKst)).length;
+  return Math.min(n, sub.planDays);
+}
+
+// ---------------------------------------------------------------------------
+// 화면 도우미(순수)
+// ---------------------------------------------------------------------------
+
+export interface MarketSubscriptionView extends StreakSubscriptionRecord {
+  progress: MarketProgress;
+}
+
+/** 그 사람·코스 구독들(최신 먼저) */
+export function subscriptionsOf<T extends StreakSubscriptionRecord>(subs: readonly T[], person: Person, courseId: MarketCourseId): T[] {
+  return subs
+    .filter((s) => s.person === person && s.courseId === courseId)
+    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : a.id < b.id ? 1 : -1));
+}
+
+/** 진행 중(active·완강 전) 구독 — 없으면 null */
+export function inProgressOf(subs: readonly MarketSubscriptionView[], person: Person, courseId: MarketCourseId): MarketSubscriptionView | null {
+  return subscriptionsOf(subs, person, courseId).find((s) => s.status === "active" && s.progress.status !== "completed") ?? null;
+}
+
+/** 완강을 부르는 이름(§28-11 9) — 영어회화는 🏅 완강, 기존 영역 래퍼는 🎯 목표 달성 */
+export function marketDoneWord(courseId: MarketCourseId): { emoji: string; word: string } {
+  return courseId === "en-talk" ? { emoji: "🏅", word: "완강" } : { emoji: "🎯", word: "목표 달성" };
+}
+
+/** 사람별 합계(§28-11 9·10) — 영어회화 🏅 완강 수 · 래퍼 🎯 달성 수 · 진행 중인데 기록을 다 못 읽은 구독이 있나 */
+export function completedCountOf(subs: readonly MarketSubscriptionView[], person: Person): { done: number; goal: number; unknown: boolean } {
+  const mine = subs.filter((s) => s.person === person);
+  const fin = mine.filter((s) => s.progress.status === "completed");
+  return {
+    done: fin.filter((s) => s.courseId === "en-talk").length,
+    goal: fin.filter((s) => s.courseId !== "en-talk").length,
+    unknown: mine.some((s) => !s.progress.known),
+  };
+}
+
+/** 응답 정렬 — 사람(아빠·엄마·은우)·코스(카탈로그 순)·최신 먼저 */
+export function sortSubscriptions<T extends StreakSubscriptionRecord>(subs: readonly T[]): T[] {
+  const pi = (p: Person) => MARKET_PEOPLE.indexOf(p);
+  const ci = (c: MarketCourseId) => MARKET_COURSE_IDS.indexOf(c);
+  return [...subs].sort((a, b) => pi(a.person) - pi(b.person) || ci(a.courseId) - ci(b.courseId) || (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+}
+
+/** 구독 한 건의 짧은 상태 글(마켓 칸·이력·허브 "내 스트릭" 공용 — §28-3 · §28-11 9·10) */
+export function subscriptionStatusKo(s: Pick<MarketSubscriptionView, "courseId" | "planDays" | "progress">): string {
+  const p = s.progress;
+  const w = marketDoneWord(s.courseId);
+  if (p.status === "completed") return `${w.emoji} ${w.word}${p.completedOn ? ` · ${marketDayKo(p.completedOn)}` : ""}`;
+  if (p.status === "stopped") return `⏸ 중단 · ${p.doneDays ?? "?"}/${s.planDays}일`;
+  if (!p.known) return p.doneDays !== null ? `확인 중 · ${p.doneDays}/${s.planDays}일` : "기록을 다 읽지 못했어요";
+  return `🔥 ${p.doneDays ?? 0}/${s.planDays}일`;
+}
+
+/** "12월 3일" */
+export function marketDayKo(day: string): string {
+  const [, m, d] = day.split("-").map(Number);
+  return `${m}월 ${d}일`;
+}
+
+/** GET /api/market — 200 */
+export interface MarketOk {
+  ok: true;
+  today: string;
+  catalog: readonly MarketCourse[];
+  subscriptions: MarketSubscriptionView[];
+}
+export type MarketResponse = MarketOk | { ok: false; error: "load_failed"; messageKo: string };
+
+/** POST /api/market/subscriptions · PATCH /api/market/subscriptions/[id] */
+export type MarketSubscribeResponse =
+  | { ok: true; subscription: MarketSubscriptionView }
+  | { ok: false; error: "invalid_input"; messageKo: string; issues?: { path: string; message: string }[] }
+  | { ok: false; error: "already_active"; messageKo: string; subscriptionId: string }
+  | { ok: false; error: "save_failed"; messageKo: string };
+export type MarketStopResponse =
+  | { ok: true; subscription: MarketSubscriptionView }
+  | { ok: false; error: "invalid_input" | "not_found" | "completed" | "save_failed"; messageKo: string };

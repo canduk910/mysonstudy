@@ -1943,6 +1943,8 @@ let recentAssembly: () => Promise<void> = async () => {
       listMomTests: async () => [{ id: "t", week: 1, startedAt: iso("2026-11-28"), finishedAt: iso("2026-11-28", 4), items: [{ verdict: "pass" }] }],
       listAllJaSpeakingAttempts: async () => [attempt("2026-11-28")],
       listJaDailySessions: async () => [{ n: 1, replay: false, startedAt: iso("2026-11-28"), finishedAt: iso("2026-11-28", 4), steps: { kaiwa: "done", vocab: "skip", exam: "skip", review: "skip" } }],
+      // 🗽 영어회화(SPEC §28-4) — 기본은 기록 없음(기존 판정이 바이트 그대로인지 본다). 통합 항목은 파일 끝 "영어회화 통합"
+      listEnTalkSessions: async () => [],
       getVocabBook: async () => null, getJaVocabBook: async () => null, getToeicSet: async () => null, getToeicMock: async () => null, getJaSpeakingMock: async () => null,
     };
     const run = (over: typeof baseStore = {}) => computeStreakResponse({ ...baseStore, ...over } as unknown as Parameters<typeof computeStreakResponse>[0], today);
@@ -1974,7 +1976,7 @@ let recentAssembly: () => Promise<void> = async () => {
     // 그저께를 어제 만회한(masked — 다 못 읽으면 어제는 ✓인데 판 수가 모자라 '끊겼어요'로 보인다) 반례에서 한 줄도, 이유 단정도 없어야 한다
     {
       const UNREAD = "기록을 다 읽지 못했어요";
-      const R14 = Object.keys(baseStore).filter((k) => !k.startsWith("get"));
+      const R14 = Object.keys(baseStore).filter((k) => !k.startsWith("get")); // 이름은 옛 그대로 — 2026-12-03 영어회화로 15종
       const y = "2026-11-29";
       const d2 = "2026-11-28";
       const cards = ["2026-11-10", "2026-11-12"]; // 이번 달 카드 두 장을 다 쓴다
@@ -2003,10 +2005,11 @@ let recentAssembly: () => Promise<void> = async () => {
       const hit: Record<string, Who[]> = {
         listWorkoutCycles: ["appa"], listAllToeicQuizzes: ["appa"], listAllToeicAttempts: ["appa"], listToeicFrameDrillSessions: ["appa"], listAllJaSpeakingAttempts: ["appa"], listJaDailySessions: ["appa"],
         listAllTalkSessions: ["eunwoo"], listReviewSchedules: ["eunwoo", "appa", "mom"], hasMomContent: ["mom"], listMomLessons: ["mom"], listMomTests: ["mom"],
+        listEnTalkSessions: ["eunwoo", "appa", "mom"],
       };
       const whole = ["listAllVocabQuizzes", "listAllJaQuizzes", "listJaKanjiQuizzes"]; // 이 셋은 예전부터 라우트 전체 실패
       const momNull = ["hasMomContent", "listMomLessons", "listMomTests"];
-      add(B, "known: 읽는 컬렉션은 14종 — 실패 때 영향받는 사람 표와 같다", R14.length === 14 && [...whole, ...Object.keys(hit)].sort().join() === [...R14].sort().join(), R14.join());
+      add(B, "known: 읽는 컬렉션은 15종(영어회화 포함) — 실패 때 영향받는 사람 표와 같다", R14.length === 15 && [...whole, ...Object.keys(hit)].sort().join() === [...R14].sort().join(), R14.join());
 
       const scenes: Record<string, (c: string, w: Who) => Record<string, unknown[]>> = {
         // 어제는 c 한 판으로 실제 🔥
@@ -2080,7 +2083,7 @@ let recentAssembly: () => Promise<void> = async () => {
           else if (row === null || row.known || row.note !== null) bad14 += ` ${c}/${w}:말함`;
         }
       }
-      add(B, "known: 14종을 하나씩 실패 — 영향받는 사람만 한 줄 없음·known false, 다른 사람은 그대로(만회 대기 문구 유지)", bad14 === "", bad14);
+      add(B, "known: 15종을 하나씩 실패 — 영향받는 사람만 한 줄 없음·known false, 다른 사람은 그대로(만회 대기 문구 유지)", bad14 === "", bad14);
 
       // 계산 실패도 같은 known — 어학 판정이 던짐 · 토익 라벨 읽기가 던져 토익 날짜가 빠짐
       const broken = (await runS({ ...pend, listAllJaSpeakingAttempts: [{ startedAt: iso(d2), finishedAt: iso(d2, 4), questions: null, answers: [] }] }, null)).recent?.rows.appa;
@@ -2127,6 +2130,44 @@ let recentAssembly: () => Promise<void> = async () => {
     const { recent: _r1, ...a1 } = dry;
     const { recent: _r2, ...a2 } = broke;
     add(B, "조립: 상세가 던져도 응답은 나가고 recent만 빠진다(다른 필드 값 불변)", total >= 1 && _r1 !== undefined && _r2 === undefined && JSON.stringify(a1) === JSON.stringify(a2), `filter ${total}회`);
+
+    // ── 🗽 영어회화 통합(SPEC §28-4 · §28-11 4·7) — 지어낸 회차만(문장 없음) ──
+    {
+      const { computeStreakAssembly } = req("../lib/streak-server.ts") as typeof import("../lib/streak-server");
+      const T = (person: string, d: string, h: number, o: Partial<{ n: number; replay: boolean; finished: boolean; sub: string; done: boolean }> = {}) => ({
+        id: `et-${person}-${d}-${h}`, person, subscriptionId: o.sub ?? `sub-${person}`, n: o.n ?? 3, days: [3], replay: o.replay ?? false,
+        startedAt: iso(d, h), finishedAt: o.finished === false ? null : iso(d, h + 1),
+        steps: [{ key: "key", done: o.done ?? true }, { key: "listen", done: false }, { key: "shadow", done: false }, { key: "check", done: false }], checks: [],
+      });
+      const talks = [T("eunwoo", today, 6), T("appa", today, 6), T("mama", today, 6), T("eunwoo", "2026-11-19", 3, { n: 2 }), T("appa", "2026-11-29", 3, { replay: true, n: 1 }), T("mama", "2026-11-29", 3, { finished: false })];
+      const withTalk = await run({ listEnTalkSessions: async () => talks });
+      const rr = withTalk.recent!;
+      const at2 = (who: "eunwoo" | "appa" | "mom", d: string) => rr.rows[who]!.cells[rr.days.indexOf(d)].tracks[0];
+      const has = (t: { done: { label: string; count: number }[] }) => t.done.some((x) => x.label === "영어회화" && x.count === 1);
+      add(B, "영어회화 통합: 끝낸 회차 = 그 사람 트랙 한 판(종류 \"영어회화\" — 은우·아빠 어학·엄마)", has(at2("eunwoo", today)) && has(at2("appa", today)) && has(at2("mom", today)) && has(at2("appa", "2026-11-29")) && !has(at2("mom", "2026-11-29")), [show(at2("eunwoo", today)), show(at2("appa", today)), show(at2("mom", today))].join(" / "));
+      add(B, "영어회화 통합: 종류별 합 = runsToday(세 사람) · 한 판만큼 늘었다", sum(at2("eunwoo", today)) === (withTalk.eunwoo.info.runsToday ?? -1) && sum(at2("appa", today)) === (withTalk.appaLanguage.info.runsToday ?? -1) && sum(at2("mom", today)) === (withTalk.mom?.info.runsToday ?? -1) && (withTalk.eunwoo.info.runsToday ?? 0) === (full.eunwoo.info.runsToday ?? 0) + 1, `${withTalk.eunwoo.info.runsToday}`);
+      add(B, "영어회화 통합: 오늘 라벨 = \"영어회화 · Day n\"(가장 늦은 것)", withTalk.eunwoo.todayLabel === "영어회화 · Day 3" && withTalk.mom?.todayLabel === "영어회화 · Day 3" && /영어회화 · Day 3/.test(withTalk.appaLanguage.todayLabel ?? ""), `${withTalk.eunwoo.todayLabel} / ${withTalk.mom?.todayLabel} / ${withTalk.appaLanguage.todayLabel}`);
+      const noBlocks = await run({ hasMomContent: async () => false, listEnTalkSessions: async () => [T("mama", today, 6)] });
+      const momFail = await run({ listMomLessons: boom, listEnTalkSessions: async () => [T("mama", today, 6)] });
+      add(B, "영어회화 통합: 엄마 블록이 없어도·엄마 자료 읽기가 실패해도 영어회화 한 판으로 엄마 트랙이 생긴다", noBlocks.mom !== null && noBlocks.mom !== undefined && noBlocks.mom.info.runsToday === 1 && momFail.mom?.info.runsToday === 1 && (await run({ hasMomContent: async () => false })).mom == null, JSON.stringify(noBlocks.mom?.info));
+      const failTalk = await run({ listEnTalkSessions: boom });
+      const { recent: _x1, ...b1 } = full;
+      const { recent: _x2, ...b2 } = failTalk;
+      add(B, "영어회화 통합: 기록 없음·읽기 실패에서 다른 필드는 바이트 그대로(읽기 실패는 상세 unknown만)", JSON.stringify(b1) === JSON.stringify(b2) && failTalk.recent!.rows.appa.cells[6].tracks[0].status === "unknown" && full.recent!.rows.appa.cells[6].tracks[0].status !== "unknown", `${failTalk.recent!.rows.appa.cells[6].tracks[0].status}`);
+      const asm = await computeStreakAssembly({ ...baseStore, listEnTalkSessions: async () => talks } as unknown as Parameters<typeof computeStreakAssembly>[0], today);
+      const m = asm.market;
+      const subE = m.enTalkBySubscription?.get("sub-eunwoo");
+      const subA = m.enTalkBySubscription?.get("sub-appa");
+      add(
+        B,
+        "영어회화 통합: 마켓 입력 = 조립의 종류 부분집합 — 영어회화 진도는 replay·안 끝낸 회차 제외, 은우 영어 코스에 영어회화 날짜 없음",
+        JSON.stringify(asm.body) === JSON.stringify(withTalk) && !!subE && subE.has(today) && subE.has("2026-11-19") && !!subA && subA.has(today) && !subA.has("2026-11-29") && !m.enTalkBySubscription?.get("sub-mama")?.has("2026-11-29") &&
+          !!m.days["eunwoo-english"].days && !m.days["eunwoo-english"].days.has("2026-11-19") && m.days["eunwoo-english"].days.has("2026-11-28") && JSON.stringify([...(m.days["ja-daily"].days ?? [])]) === JSON.stringify(["2026-11-28"]),
+        JSON.stringify({ e: [...(subE ?? [])], a: [...(subA ?? [])], ja: [...(m.days["ja-daily"].days ?? [])] }),
+      );
+      const asmFail = await computeStreakAssembly({ ...baseStore, listEnTalkSessions: boom, listJaDailySessions: boom } as unknown as Parameters<typeof computeStreakAssembly>[0], today);
+      add(B, "영어회화 통합: 읽기 실패 종류만 마켓 모름(null) — 다른 코스 입력은 그대로", asmFail.market.enTalkBySubscription === null && asmFail.market.days["ja-daily"].days === null && asmFail.market.days["mom-english"].days !== null && asmFail.market.days.workout.days !== null, "");
+    }
     console.error = errLog;
     add(B, "배선: 추가 읽기 없음 — recent 조립 구간에 store 호출 0", !/store\./.test(src("lib/streak-server.ts").split("최근 7일 · 날짜별 이유 · 어제 한 줄(§17-12) — 설명만")[1] ?? "store."), "");
   };

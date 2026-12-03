@@ -702,6 +702,10 @@ async function main() {
     // 🗓️ 오늘의 일본어(ja-daily 설계 §6)도 빈 배열 — 교재 유래 내용은 앱의 "파일로 가져오기"로만 들어온다.
     jaDailyContent: [],
     jaDailySessions: [],
+    // 🛒 스트릭 마켓·🗽 영어회화(SPEC §28)도 빈 배열 — 구독은 앱에서, 내용은 "파일로 가져오기"로만 들어온다.
+    streakSubscriptions: [],
+    enTalkContent: [],
+    enTalkSessions: [],
     // 🔔 알림 구독·발송 기록(가족 스트릭 §6)도 빈 맵 — 기기에서 켜는 것이다.
     pushSubscriptions: {},
     pushLog: {},

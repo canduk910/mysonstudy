@@ -28,6 +28,8 @@
 
 **트리거:** 앱 구현·수정, AI 모듈(lib/ai), 프롬프트 튜닝, eval 실행, QA·정합성 검증 등 이 프로젝트의 개발 작업 요청 시 `study-orchestrator` 스킬을 사용하라. 영어(북카드)든 수학(수학코치)든 일본어(아빠의 일본어)든 토익스피킹(아빠의 영어 — `toeic`)이든 운동(아빠의 운동 — AI 없음, SPEC §19)이든 진입점은 하나다. 스펙 내용에 대한 단순 질문은 직접 응답 가능.
 
+**Codex 두 번째 의견:** 설계(SPEC 초안 직후)와 커밋 전 코드 리뷰마다 `codex-consultant` 에이전트(`.claude/agents/codex-consultant.md`)가 OpenAI Codex CLI를 **읽기 전용 샌드박스**로 불러 의견을 받는다 — 정리본 `_workspace/codex_{design|review}_*.md`. Codex에도 `.env`·`data/`·`design/` 읽기·실행·커밋 금지를 매번 넘긴다.
+
 **변경 이력:** `docs/HARNESS-CHANGELOG.md` (하네스·문서 동기화 기록 — 현재 규칙은 위 서문·SPEC·harness 문서가 기준이다)
 
 <!-- BEGIN:nextjs-agent-rules -->

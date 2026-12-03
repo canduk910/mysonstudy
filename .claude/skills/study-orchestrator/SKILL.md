@@ -29,6 +29,7 @@ description: "은우학습(영어 북카드 + 수학코치 + 아빠의 일본어
 | prompt-tuner | 공통 | 프롬프트 다이얼 + eval 회귀 | `prompt-eval` → `references/english-dials.md` · `math-dials.md` · `japanese-dials.md` · `toeic-dials.md` |
 | **math-verifier** | 수학 | 호출 C·`verifyScene`·`held` 판정 파이프라인 | `math-pipeline` |
 | **player-builder** | 수학 | 호출 E·`player-kit`·iframe 격리 | `player-kit` |
+| **codex-consultant** | 공통 | OpenAI Codex CLI(읽기 전용 샌드박스)로 받는 **두 번째 의견** — 설계 논의·커밋 전 코드 리뷰. 코드를 고치지 않는다 | (에이전트 정의 `.claude/agents/codex-consultant.md`) |
 
 에이전트는 과목 중립이고 **도메인 지식은 스킬의 references가 가른다.** 과목이 늘어도 에이전트를 복제하지 않는다 — 조율 비용만 커진다. 일본어·토익도 이 원칙대로 references(`japanese.md`·`toeic.md` 등)만 더했다. 에이전트는 지시에 적힌 **subject 값**으로 어느 references를 읽을지 정한다.
 
@@ -105,10 +106,12 @@ description: "은우학습(영어 북카드 + 수학코치 + 아빠의 일본어
 
 **과목 공통 기능**(클라우드 발음 §16·스트릭 §17·해설 낭독 §18·순서변경 §15-1): 운동과 같은 구성 — app-builder → qa-inspector(subject=`common`). 회귀 가드는 오프라인 `npm run eval:speech`·`eval:streak`(실호출 0). 단 발음은 AI 하네스 밖이어도 **`/api/tts`가 OpenAI 실호출 경로**다 — 키를 비우지 않은 dev 서버에서는 엔진이 클라우드인 언어의 화면에 들어서기만 해도 프리페치 합성이 나간다(기본값: 영어·한국어 클라우드, 일본어 기기 음성).
 
+0. **Codex 설계 논의** — SPEC 절(또는 설계안)을 쓴 직후, 구현 에이전트를 부르기 **전**에 codex-consultant(mode `design`)에 SPEC 경로와 쟁점을 넘긴다. 정리본(`_workspace/codex_design_{tag}_{n}.md`)의 채택 권고는 SPEC에 반영하고, 이견은 사용자 결정 사항으로 올린다(같은 쟁점 왕복 최대 2회). 한 줄 수정·문구 변경처럼 설계가 없는 작업은 건너뛴다.
 1. 담당 에이전트 호출. 지시에 **subject 값을 반드시 명시**한다 — 에이전트가 어느 references를 읽을지 이것으로 정한다.
 2. 모듈 완성 **직후 즉시** qa-inspector 증분 검증. 전체 완성 후 1회가 아니다.
 3. QA 실패 시 수정 루프: 살아 있는 에이전트면 SendMessage, 아니면 새로 호출하되 QA 리포트 경로를 프롬프트에 포함. **루프는 최대 2회**, 초과 시 남은 이슈를 최종 보고에 명시하고 진행.
-4. eval 실행 판단(§비용) → 최종 보고: 산출 파일 / QA 결과 / 스펙 공백 취합 / eval 결과.
+4. **Codex 코드 리뷰** — qa-inspector 통과 뒤, 커밋 승인을 묻기 **전**에 codex-consultant(mode `review`, 작업 트리 변경분)를 부른다. P1은 수정 루프(구현 에이전트 SendMessage → QA 재확인), P2·P3는 최종 보고에 올린다. Codex는 ChatGPT 계정 과금이고 OpenAI로 변경분 코드가 나간다 — `.env`·`data/`·`design/`(교재)은 읽지 말라는 규칙을 에이전트 정의가 매번 넣는다.
+5. eval 실행 판단(§비용) → 최종 보고: 산출 파일 / QA 결과 / 스펙 공백 취합 / eval 결과.
 
 ## 워크플로우 B: 튜닝
 

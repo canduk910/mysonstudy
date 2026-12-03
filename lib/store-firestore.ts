@@ -134,6 +134,30 @@ import type { MomImportFile } from "./mom-content";
 import { decideJaDailyImport, type JaDailyContentRecord, type JaDailyImportResult, type JaDailySessionRecord } from "./ja-daily-contract";
 import { jaDailyDocId, splitJaDailyFile, type JaDailyContentKind, type JaDailyImportFile } from "./ja-daily-content";
 import {
+  decideFinalize,
+  decideStop,
+  decideSubscribe,
+  normalizeStreakSubscription,
+  type FinalizeDecision,
+  type MarketSubscribeInput,
+  type StopDecision,
+  type StreakSubscriptionRecord,
+  type SubscribeDecision,
+} from "./streak-market";
+import {
+  decideEnTalkImport,
+  decideEnTalkSave,
+  enTalkDocId,
+  normalizeEnTalkContentRecord,
+  normalizeEnTalkSessionRecord,
+  type EnTalkContentRecord,
+  type EnTalkImportFile,
+  type EnTalkImportResult,
+  type EnTalkSaveDecision,
+  type EnTalkSessionRecord,
+} from "./en-talk-contract";
+import { compareEnTalkTimeAsc } from "./en-talk-streak";
+import {
   decideReview,
   normalizeReviewSchedule,
   reviewDocId,
@@ -803,6 +827,15 @@ export class FirestoreStore implements StudyStore {
   }
   private jaDailySessions(): CollectionReference {
     return getDb().collection("jaDailySessions");
+  }
+  private streakSubscriptions(): CollectionReference {
+    return getDb().collection("streakSubscriptions");
+  }
+  private enTalkContent(): CollectionReference {
+    return getDb().collection("enTalkContent");
+  }
+  private enTalkSessions(): CollectionReference {
+    return getDb().collection("enTalkSessions");
   }
   // 🔔 폰 알림(가족 스트릭 §6) — 구독(문서 id = endpoint 해시)·발송 기록(문서 id = day:person:kind:n)
   private pushSubscriptions(): CollectionReference {
@@ -2407,6 +2440,123 @@ export class FirestoreStore implements StudyStore {
       const snap = await ref.get();
       return { record: snap.exists ? { ...(snap.data() as JaDailySessionRecord), id: rec.id } : rec, reused: true };
     }
+  }
+
+  // ---- 🛒 스트릭 마켓 · 🗽 매일 영어회화 (SPEC §28 · §28-11) ----
+  // 구독·중단·완강 확정·회차 저장은 runTransaction — "지금 상태를 보고 허락할지 정하는" 변경이라(같은 사람·코스 active 하나, 하루 한 회차,
+  // 순서, 완강 확정) Cloud Run 인스턴스가 여럿이어도 판정과 쓰기가 한 원자 단위여야 한다. 읽기(tx.get)를 모두 끝낸 뒤 쓴다.
+  // 새 id는 트랜잭션 밖에서 한 번(col.doc().id) — 재시도해도 같은 답. 쓰기 본문은 정규화를 한 번 더 태워 undefined가 없다. 삭제 경로 없음.
+
+  async listStreakSubscriptions(): Promise<StreakSubscriptionRecord[]> {
+    const snap = await this.streakSubscriptions().get();
+    return snap.docs.map((d) => normalizeStreakSubscription({ ...d.data(), id: d.id })).filter((r): r is StreakSubscriptionRecord => r !== null);
+  }
+
+  private subData(rec: StreakSubscriptionRecord): DocumentData {
+    const n = normalizeStreakSubscription(rec);
+    if (!n) throw new RangeError("구독 레코드가 올바르지 않아요");
+    const { id: _id, ...body } = n;
+    return frameFirestoreData(body);
+  }
+
+  async createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string }): Promise<SubscribeDecision> {
+    const newId = this.streakSubscriptions().doc().id;
+    return getDb().runTransaction(async (tx): Promise<SubscribeDecision> => {
+      // where 하나(person) — 단일 필드 색인이라 복합 색인 불필요
+      const snap = await tx.get(this.streakSubscriptions().where("person", "==", input.person));
+      const existing = snap.docs.map((d) => normalizeStreakSubscription({ ...d.data(), id: d.id })).filter((r): r is StreakSubscriptionRecord => r !== null);
+      const d = decideSubscribe(input, existing, { ...ctx, newId });
+      if (d.kind === "ok") tx.create(this.streakSubscriptions().doc(newId), this.subData(d.record));
+      return d;
+    });
+  }
+
+  async stopStreakSubscription(id: string, ctx: { nowIso: string; doneDays: number | null }): Promise<StopDecision> {
+    const ref = this.streakSubscriptions().doc(id);
+    return getDb().runTransaction(async (tx): Promise<StopDecision> => {
+      const sn = await tx.get(ref);
+      const d = decideStop(sn.exists ? normalizeStreakSubscription({ ...sn.data(), id }) : null, ctx);
+      if (d.kind === "ok") tx.set(ref, this.subData(d.record));
+      return d;
+    });
+  }
+
+  async finalizeStreakSubscription(id: string, completedOn: string): Promise<FinalizeDecision> {
+    const ref = this.streakSubscriptions().doc(id);
+    return getDb().runTransaction(async (tx): Promise<FinalizeDecision> => {
+      const sn = await tx.get(ref);
+      const d = decideFinalize(sn.exists ? normalizeStreakSubscription({ ...sn.data(), id }) : null, completedOn);
+      if (d.kind === "ok") tx.set(ref, this.subData(d.record));
+      return d;
+    });
+  }
+
+  // 가져오기 — 일차 100개 이하(zod)라 트랜잭션 쓰기 500 한도 안, 파일 4MB 상한이라 요청 10MiB 안. 비교는 저장된 hash로만.
+  // 내용에 배열 속 배열이 없다(sections[].items[].lines[]는 객체 배열 안의 객체 배열) — 코덱 불필요.
+  async importEnTalkContent(file: EnTalkImportFile, nowIso: string): Promise<EnTalkImportResult> {
+    const refs = file.days.map((d) => this.enTalkContent().doc(enTalkDocId(d.day)));
+    return getDb().runTransaction(async (tx): Promise<EnTalkImportResult> => {
+      const snaps = refs.length > 0 ? await tx.getAll(...refs) : [];
+      const existing = snaps.filter((sn) => sn.exists).map((sn) => ({ id: sn.id, hash: String((sn.data() as { hash?: unknown }).hash ?? "") }));
+      const { result, writes } = decideEnTalkImport(file, existing, nowIso);
+      for (const w of writes) {
+        const { id, ...body } = w;
+        tx.set(this.enTalkContent().doc(id), frameFirestoreData(body));
+      }
+      return result;
+    });
+  }
+
+  async listEnTalkContentDays(): Promise<number[]> {
+    const snap = await this.enTalkContent().select("day").get();
+    return snap.docs
+      .map((d) => Number((d.data() as { day?: unknown }).day))
+      .filter((n) => Number.isInteger(n))
+      .sort((a, b) => a - b);
+  }
+
+  async getEnTalkContent(days: readonly number[]): Promise<EnTalkContentRecord[]> {
+    const ids = [...new Set(days)].filter((d) => Number.isInteger(d) && d >= 1 && d <= 100);
+    if (ids.length === 0) return [];
+    const snaps = await getDb().getAll(...ids.map((d) => this.enTalkContent().doc(enTalkDocId(d))));
+    return snaps
+      .filter((sn) => sn.exists)
+      .map((sn) => normalizeEnTalkContentRecord({ ...sn.data(), id: sn.id }))
+      .filter((r): r is EnTalkContentRecord => r !== null)
+      .sort((a, b) => a.day - b.day);
+  }
+
+  async listEnTalkSessions(): Promise<EnTalkSessionRecord[]> {
+    // 전체를 읽어 메모리 정렬(가족 규모 — orderBy는 필드 없는 문서를 뺀다)
+    const snap = await this.enTalkSessions().get();
+    return snap.docs
+      .map((d) => normalizeEnTalkSessionRecord({ ...d.data(), id: d.id }))
+      .filter((r): r is EnTalkSessionRecord => r !== null)
+      .sort((a, b) => compareEnTalkTimeAsc(a.startedAt, b.startedAt));
+  }
+
+  async saveEnTalkSession(rec: EnTalkSessionRecord, ctx: { nowIso: string }): Promise<EnTalkSaveDecision> {
+    const ref = this.enTalkSessions().doc(rec.id);
+    const subRef = this.streakSubscriptions().doc(rec.subscriptionId);
+    return getDb().runTransaction(async (tx): Promise<EnTalkSaveDecision> => {
+      const [same, subSn] = await tx.getAll(ref, subRef);
+      // where 하나(subscriptionId) — 단일 필드 색인
+      const list = await tx.get(this.enTalkSessions().where("subscriptionId", "==", rec.subscriptionId));
+      const d = decideEnTalkSave(rec, {
+        sub: subSn.exists ? normalizeStreakSubscription({ ...subSn.data(), id: subSn.id }) : null,
+        sameId: same.exists ? normalizeEnTalkSessionRecord({ ...same.data(), id: same.id }) : null,
+        subSessions: list.docs.map((x) => normalizeEnTalkSessionRecord({ ...x.data(), id: x.id })).filter((r): r is EnTalkSessionRecord => r !== null),
+        nowIso: ctx.nowIso,
+      });
+      if (d.kind === "ok") {
+        const n = normalizeEnTalkSessionRecord(d.record);
+        if (!n) throw new RangeError("회차 기록이 올바르지 않아요");
+        const { id: _id, ...body } = n;
+        tx.create(ref, frameFirestoreData(body));
+        if (d.finalize) tx.set(subRef, this.subData(d.finalize));
+      }
+      return d;
+    });
   }
 
   // ---- 🎙️ 일본어 말하기 모의고사(japanese.md §15-9) — 판정·적용은 파일 백엔드와 같은 함수(lib/ja-speaking-record.ts) ----

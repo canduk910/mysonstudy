@@ -36,16 +36,19 @@ function idb(): IDBFactory | null {
   }
 }
 
-let dbPromise: Promise<IDBDatabase | null> | null = null;
-let openedDb: IDBDatabase | null = null;
 
-function openDb(): Promise<IDBDatabase | null> {
+type Opener = () => Promise<IDBDatabase | null>;
+
+function makeOpener(dbName: string): Opener {
+  let dbPromise: Promise<IDBDatabase | null> | null = null;
+  let openedDb: IDBDatabase | null = null;
+  return function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
   const f = idb();
   if (!f) return Promise.resolve(null);
   dbPromise = new Promise<IDBDatabase | null>((resolve) => {
     try {
-      const req = f.open(JA_AUDIO_DB_NAME, DB_VERSION);
+      const req = f.open(dbName, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: "key" });
@@ -86,6 +89,7 @@ function openDb(): Promise<IDBDatabase | null> {
     return db;
   });
   return dbPromise;
+  };
 }
 
 function tx<T>(db: IDBDatabase, mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
@@ -118,8 +122,8 @@ interface StoredJaAudioTrack {
 }
 
 /** 트랙 하나 넣기(같은 키는 바꾼다) — 바이트로 넣는다. 성공 여부 */
-export async function putJaAudioTrack(track: JaAudioTrack | (Omit<JaAudioTrack, "blob"> & { data: ArrayBuffer })): Promise<boolean> {
-  const db = await openDb();
+async function putTrack(open: Opener, track: JaAudioTrack | (Omit<JaAudioTrack, "blob"> & { data: ArrayBuffer })): Promise<boolean> {
+  const db = await open();
   if (!db) return false;
   const data = "data" in track ? track.data : await track.blob.arrayBuffer();
   const rec: StoredJaAudioTrack = { key: track.key, type: track.type, data, bytes: track.bytes, savedAt: track.savedAt };
@@ -128,8 +132,8 @@ export async function putJaAudioTrack(track: JaAudioTrack | (Omit<JaAudioTrack, 
 }
 
 /** 꺼낼 때마다 새 메모리 Blob(IDB 레코드를 가리키는 Blob은 밖으로 내보내지 않는다) */
-export async function getJaAudioTrack(key: string): Promise<JaAudioTrack | null> {
-  const db = await openDb();
+async function getTrack(open: Opener, key: string): Promise<JaAudioTrack | null> {
+  const db = await open();
   if (!db) return null;
   const r = await tx<StoredJaAudioTrack | undefined>(db, "readonly", (s) => s.get(key) as IDBRequest<StoredJaAudioTrack | undefined>);
   if (!r) return null;
@@ -142,15 +146,15 @@ export async function getJaAudioTrack(key: string): Promise<JaAudioTrack | null>
   }
 }
 
-export async function countJaAudioTracks(): Promise<number> {
-  const db = await openDb();
+async function countTracks(open: Opener): Promise<number> {
+  const db = await open();
   if (!db) return 0;
   return (await tx(db, "readonly", (s) => s.count())) ?? 0;
 }
 
 /** 들어 있는 키 목록(바이트는 읽지 않는다) */
-export async function listJaAudioKeys(): Promise<string[]> {
-  const db = await openDb();
+async function listKeys(open: Opener): Promise<string[]> {
+  const db = await open();
   if (!db) return [];
   const keys = await tx(db, "readonly", (s) => s.getAllKeys());
   return (keys ?? []).map(String);
@@ -178,7 +182,8 @@ const READ_FAILED_KO = "파일을 읽는 중 끊겼어요 — 다시 가져오�
  * **던지지 않는다**: 파일 읽기 실패(iOS가 앱을 내리거나 화면이 잠겨 File 접근을 거두면 NotReadableError)는
  * `{ok:false, error:"read_failed"}` — 화면이 진행 막대를 거두고 다시 가져오기를 안내한다(QA daily-full P2-B).
  */
-export async function importJaAudioPack(
+async function importPack(
+  open: Opener,
   file: JaPackBlobLike,
   opts: { onProgress?: (saved: number, total: number) => void; signal?: AbortSignal; now?: () => number } = {},
 ): Promise<JaAudioImportResult> {
@@ -190,7 +195,7 @@ export async function importJaAudioPack(
   }
   if (!idx.ok) return { ok: false, error: idx.error, messageKo: idx.messageKo, saved: 0, total: 0 };
   const total = idx.value.length;
-  const db = await openDb();
+  const db = await open();
   if (!db) return { ok: false, error: "no_storage", messageKo: "이 기기에서는 원음을 보관할 수 없어요. 합성 음성으로 들을 수 있어요.", saved: 0, total };
   const now = opts.now ?? (() => Date.now());
   let saved = 0;
@@ -204,7 +209,7 @@ export async function importJaAudioPack(
     }
     let ok = false;
     try {
-      ok = await putJaAudioTrack({ key: e.key, type: e.type, data: buf, bytes: e.length, savedAt: now() });
+      ok = await putTrack(open, { key: e.key, type: e.type, data: buf, bytes: e.length, savedAt: now() });
     } catch {
       ok = false;
     }
@@ -214,3 +219,38 @@ export async function importJaAudioPack(
   }
   return { ok: true, saved, total, aborted: false };
 }
+
+// ---------------------------------------------------------------------------
+// DB 이름별 보관소 — 오늘의 일본어(`eunwoo-ja-audio`)와 🗽 매일 영어회화(`eunwoo-en-talk-audio`, lib/en-talk-audio-store)가
+// 같은 코드(바이트 저장·트랙별 커밋·조용한 실패)를 쓰되 DB는 따로다(SPEC §28-5).
+// ---------------------------------------------------------------------------
+
+export interface AudioTrackStore {
+  put(track: JaAudioTrack | (Omit<JaAudioTrack, "blob"> & { data: ArrayBuffer })): Promise<boolean>;
+  get(key: string): Promise<JaAudioTrack | null>;
+  count(): Promise<number>;
+  listKeys(): Promise<string[]>;
+  importPack(file: JaPackBlobLike, opts?: { onProgress?: (saved: number, total: number) => void; signal?: AbortSignal; now?: () => number }): Promise<JaAudioImportResult>;
+}
+
+export function createAudioTrackStore(dbName: string): AudioTrackStore {
+  const open = makeOpener(dbName);
+  return {
+    put: (track) => putTrack(open, track),
+    get: (key) => getTrack(open, key),
+    count: () => countTracks(open),
+    listKeys: () => listKeys(open),
+    importPack: (file, opts) => importPack(open, file, opts),
+  };
+}
+
+const jaStore = createAudioTrackStore(JA_AUDIO_DB_NAME);
+/** 트랙 하나 넣기(같은 키는 바꾼다) — 바이트로 넣는다. 성공 여부 */
+export const putJaAudioTrack = jaStore.put;
+/** 꺼낼 때마다 새 메모리 Blob */
+export const getJaAudioTrack = jaStore.get;
+export const countJaAudioTracks = jaStore.count;
+/** 들어 있는 키 목록(바이트는 읽지 않는다) */
+export const listJaAudioKeys = jaStore.listKeys;
+/** 원음 묶음 가져오기 — 트랙 하나씩 읽어 넣는다(던지지 않는다) */
+export const importJaAudioPack = jaStore.importPack;

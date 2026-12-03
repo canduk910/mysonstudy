@@ -184,6 +184,29 @@ import type { JaDailyContentRecord, JaDailyImportResult, JaDailySessionRecord } 
 import { decideJaDailyImport } from "./ja-daily-contract";
 import type { JaDailyContentKind, JaDailyImportFile } from "./ja-daily-content";
 import {
+  decideSubscribe,
+  decideStop,
+  decideFinalize,
+  normalizeStreakSubscription,
+  type FinalizeDecision,
+  type MarketSubscribeInput,
+  type StopDecision,
+  type StreakSubscriptionRecord,
+  type SubscribeDecision,
+} from "./streak-market";
+import {
+  decideEnTalkImport,
+  decideEnTalkSave,
+  normalizeEnTalkContentRecord,
+  normalizeEnTalkSessionRecord,
+  type EnTalkContentRecord,
+  type EnTalkImportFile,
+  type EnTalkImportResult,
+  type EnTalkSaveDecision,
+  type EnTalkSessionRecord,
+} from "./en-talk-contract";
+import { compareEnTalkTimeAsc } from "./en-talk-streak";
+import {
   applyJaSpeakingAnswer,
   applyJaSpeakingFillPart,
   applyJaSpeakingFinish,
@@ -1622,6 +1645,28 @@ export interface StudyStore {
   /** id 멱등: 같은 id가 있으면 쓰지 않고 그대로 반환(reused:true). 생성이라 prod-guard 무관. 앞질러 저장 판정은 라우트(decideJaDailySave) */
   saveJaDailySession(rec: JaDailySessionRecord): Promise<{ record: JaDailySessionRecord; reused: boolean }>;
 
+  // ---- 🛒 스트릭 마켓 — 컬렉션 `streakSubscriptions` (SPEC §28-2 · §28-11 1) ----
+  /** 전체(가족 규모) */
+  listStreakSubscriptions(): Promise<StreakSubscriptionRecord[]>;
+  /** 구독 — 같은 사람·코스에 status active 문서가 있으면 already_active(decideSubscribe를 원자 단위 안에서, 구독 문서만으로) */
+  createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string }): Promise<SubscribeDecision>;
+  /** 중단 — 완강 확정 문서 409, 이미 중단 멱등(decideStop을 원자 단위 안에서). doneDays는 밖에서 파생한 기록값 */
+  stopStreakSubscription(id: string, ctx: { nowIso: string; doneDays: number | null }): Promise<StopDecision>;
+  /** 완강 확정(조건부 — 아직 active일 때만, decideFinalize). 래퍼 코스는 GET /api/market이 처음 본 때 부른다 */
+  finalizeStreakSubscription(id: string, completedOn: string): Promise<FinalizeDecision>;
+
+  // ---- 🗽 매일 영어회화 — 컬렉션 `enTalkContent`·`enTalkSessions` (SPEC §28-5·§28-8) ----
+  /** 가져오기 — 일차 단위 upsert(decideEnTalkImport). 판정과 쓰기가 한 원자 단위. 파일에 없는 날은 지우지 않는다 */
+  importEnTalkContent(file: EnTalkImportFile, nowIso: string): Promise<EnTalkImportResult>;
+  /** 반입된 일차 번호(내용 본문은 읽지 않는다 — Firestore select) */
+  listEnTalkContentDays(): Promise<number[]>;
+  /** 그 일차들의 내용(없는 날은 빠진다) */
+  getEnTalkContent(days: readonly number[]): Promise<EnTalkContentRecord[]>;
+  /** 전체 회차 기록(startedAt 오름차순) */
+  listEnTalkSessions(): Promise<EnTalkSessionRecord[]>;
+  /** 저장 — decideEnTalkSave를 원자 단위 안에서(id 멱등·하루 한 회차·순서·days 재계산·완강 확정). 생성이라 prod-guard 무관 */
+  saveEnTalkSession(rec: EnTalkSessionRecord, ctx: { nowIso: string }): Promise<EnTalkSaveDecision>;
+
   // ---- 🔔 폰 알림 — 컬렉션 `pushSubscriptions`·`pushLog` (가족 스트릭 강화 스펙 §6) ----
   /** 구독 저장 — 같은 id(같은 endpoint)면 person·keys·prefs를 덮고 createdAt·lastOkAt은 지킨다. 생성·수정이라 prod-guard 무관 */
   upsertPushSubscription(rec: Omit<PushSubscriptionRecord, "createdAt" | "lastOkAt">): Promise<void>;
@@ -1714,6 +1759,10 @@ export interface DbShape {
   /** 🗓️ 오늘의 일본어(ja-daily 설계 §6) — 이 키가 없던 db.json은 빈 배열 */
   jaDailyContent: JaDailyContentRecord[];
   jaDailySessions: JaDailySessionRecord[];
+  /** 🛒 스트릭 마켓 구독·🗽 매일 영어회화(SPEC §28-8) — 이 키가 없던 db.json은 빈 배열 */
+  streakSubscriptions: StreakSubscriptionRecord[];
+  enTalkContent: EnTalkContentRecord[];
+  enTalkSessions: EnTalkSessionRecord[];
   /** 🔔 알림 구독(가족 스트릭 §6-1) — id → 레코드 맵. 이 키가 없던 db.json은 빈 맵 */
   pushSubscriptions: Record<string, PushSubscriptionRecord>;
   /** 🔔 발송 기록 — 문서 id(`day:person:kind:n`) → 보낸 시각. 이 키가 없던 db.json은 빈 맵 */
@@ -1742,6 +1791,7 @@ function emptyDb(): DbShape {
     reviewSchedules: [],
     momContent: [], momLessons: [], momTests: [],
     jaDailyContent: [], jaDailySessions: [],
+    streakSubscriptions: [], enTalkContent: [], enTalkSessions: [],
     pushSubscriptions: {},
     pushLog: {},
     workoutRestAlerts: {},
@@ -1847,6 +1897,10 @@ async function readDb(): Promise<DbShape> {
       // 🗓️ 오늘의 일본어 이전 db.json엔 이 두 키가 없다 — 빈 배열. 저장 때 zod로 검사했으므로 모양만(id 문자열) 확인
       jaDailyContent: Array.isArray(parsed.jaDailyContent) ? (parsed.jaDailyContent as JaDailyContentRecord[]).filter(hasStringId) : [],
       jaDailySessions: Array.isArray(parsed.jaDailySessions) ? (parsed.jaDailySessions as JaDailySessionRecord[]).filter(hasStringId) : [],
+      // 🛒 스트릭 마켓·🗽 영어회화(§28-8) 이전 db.json엔 이 세 키가 없다 — 빈 배열. 두 백엔드 공용 정규화(모든 필드), 깨진 것은 버린다
+      streakSubscriptions: (Array.isArray(parsed.streakSubscriptions) ? (parsed.streakSubscriptions as unknown[]) : []).map((r) => normalizeStreakSubscription(r)).filter((r): r is StreakSubscriptionRecord => r !== null),
+      enTalkContent: (Array.isArray(parsed.enTalkContent) ? (parsed.enTalkContent as unknown[]) : []).map((r) => normalizeEnTalkContentRecord(r)).filter((r): r is EnTalkContentRecord => r !== null),
+      enTalkSessions: (Array.isArray(parsed.enTalkSessions) ? (parsed.enTalkSessions as unknown[]) : []).map((r) => normalizeEnTalkSessionRecord(r)).filter((r): r is EnTalkSessionRecord => r !== null),
       // 🔔 알림(가족 스트릭 §6) 이전 db.json엔 이 두 키가 없다 — 빈 맵
       pushSubscriptions: isPlainMap(parsed.pushSubscriptions) ? parsed.pushSubscriptions : {},
       pushLog: isPlainMap(parsed.pushLog) ? parsed.pushLog : {},
@@ -3573,6 +3627,82 @@ class JsonFileStore implements BookCardStore {
     });
   }
 
+  // ---- 🛒 스트릭 마켓·🗽 영어회화(SPEC §28) — 결정은 lib/streak-market·lib/en-talk-contract의 순수 함수, 확인과 쓰기는 한 mutate 안에서 ----
+
+  async listStreakSubscriptions(): Promise<StreakSubscriptionRecord[]> {
+    return (await readDb()).streakSubscriptions.slice();
+  }
+
+  async createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string }): Promise<SubscribeDecision> {
+    const newId = randomUUID();
+    return this.mutate((db) => {
+      const d = decideSubscribe(input, db.streakSubscriptions, { ...ctx, newId });
+      if (d.kind === "ok") db.streakSubscriptions.push(d.record);
+      return d;
+    });
+  }
+
+  async stopStreakSubscription(id: string, ctx: { nowIso: string; doneDays: number | null }): Promise<StopDecision> {
+    return this.mutate((db) => {
+      const i = db.streakSubscriptions.findIndex((r) => r.id === id);
+      const d = decideStop(i >= 0 ? db.streakSubscriptions[i] : null, ctx);
+      if (d.kind === "ok") db.streakSubscriptions[i] = d.record;
+      return d;
+    });
+  }
+
+  async finalizeStreakSubscription(id: string, completedOn: string): Promise<FinalizeDecision> {
+    return this.mutate((db) => {
+      const i = db.streakSubscriptions.findIndex((r) => r.id === id);
+      const d = decideFinalize(i >= 0 ? db.streakSubscriptions[i] : null, completedOn);
+      if (d.kind === "ok") db.streakSubscriptions[i] = d.record;
+      return d;
+    });
+  }
+
+  async importEnTalkContent(file: EnTalkImportFile, nowIso: string): Promise<EnTalkImportResult> {
+    return this.mutate((db) => {
+      const { result, writes } = decideEnTalkImport(file, db.enTalkContent, nowIso);
+      for (const w of writes) {
+        const i = db.enTalkContent.findIndex((r) => r.id === w.id);
+        if (i >= 0) db.enTalkContent[i] = w;
+        else db.enTalkContent.push(w);
+      }
+      return result;
+    });
+  }
+
+  async listEnTalkContentDays(): Promise<number[]> {
+    return (await readDb()).enTalkContent.map((r) => r.day).sort((a, b) => a - b);
+  }
+
+  async getEnTalkContent(days: readonly number[]): Promise<EnTalkContentRecord[]> {
+    const want = new Set(days);
+    return (await readDb()).enTalkContent.filter((r) => want.has(r.day)).sort((a, b) => a.day - b.day);
+  }
+
+  async listEnTalkSessions(): Promise<EnTalkSessionRecord[]> {
+    return (await readDb()).enTalkSessions.slice().sort((a, b) => compareEnTalkTimeAsc(a.startedAt, b.startedAt));
+  }
+
+  async saveEnTalkSession(rec: EnTalkSessionRecord, ctx: { nowIso: string }): Promise<EnTalkSaveDecision> {
+    return this.mutate((db) => {
+      const sameId = db.enTalkSessions.find((r) => r.id === rec.id) ?? null;
+      const si = db.streakSubscriptions.findIndex((r) => r.id === rec.subscriptionId);
+      const d = decideEnTalkSave(rec, {
+        sub: si >= 0 ? db.streakSubscriptions[si] : null,
+        sameId,
+        subSessions: db.enTalkSessions.filter((r) => r.subscriptionId === rec.subscriptionId),
+        nowIso: ctx.nowIso,
+      });
+      if (d.kind === "ok") {
+        db.enTalkSessions.push(d.record);
+        if (d.finalize && si >= 0) db.streakSubscriptions[si] = d.finalize;
+      }
+      return d;
+    });
+  }
+
   // ---- 🎙️ 일본어 말하기 모의고사(japanese.md §15-9) — 판정·적용은 lib/ja-speaking-record.ts(Firestore와 같은 함수) ----
 
   async createJaSpeakingMock(input: NewJaSpeakingMock): Promise<JaSpeakingMockRecord> {
@@ -4010,6 +4140,10 @@ export async function mergeDbForSeed(seed: DbShape): Promise<void> {
     // 🗓️ 오늘의 일본어 — 같은 이유로 반드시 mergeById(시드가 가져온 내용·회차 기록을 지우지 않게). 교재 유래라 시드는 늘 빈 배열이다.
     jaDailyContent: mergeById(cur.jaDailyContent, seed.jaDailyContent ?? []),
     jaDailySessions: mergeById(cur.jaDailySessions, seed.jaDailySessions ?? []),
+    // 🛒 스트릭 마켓·🗽 영어회화 — 같은 이유로 반드시 mergeById(시드가 구독·가져온 내용·회차 기록을 지우지 않게). 시드는 빈 배열이다.
+    streakSubscriptions: mergeById(cur.streakSubscriptions, seed.streakSubscriptions ?? []),
+    enTalkContent: mergeById(cur.enTalkContent, seed.enTalkContent ?? []),
+    enTalkSessions: mergeById(cur.enTalkSessions, seed.enTalkSessions ?? []),
     // 🔔 알림 구독·발송 기록 — 같은 이유로 기존 것을 지키는 머지(시드는 빈 맵이다)
     pushSubscriptions: { ...cur.pushSubscriptions, ...seed.pushSubscriptions },
     pushLog: { ...cur.pushLog, ...seed.pushLog },
