@@ -64,6 +64,11 @@ export interface ToeicRecordingMeta {
   attemptId: string;
   /** 보관 풀(§12-7-6). 옛 메타에는 없다 — 읽을 때 toeicRecPoolOf로 "mock" */
   pool: ToeicRecPool;
+  /**
+   * 풀 안의 사람 칸(SPEC §29-8 10 — 같은 기기에서 다른 가족이 응시해도 내 녹음이 밀려나지 않게). 영역 주인·옛 메타는 없음(null) —
+   * 정리(최근 5회분)는 (풀, 사람 칸)마다 따로 센다. 엄마 주간 테스트를 아빠·은우가 보면 "appa"·"eunwoo".
+   */
+  scope?: string | null;
   q: number;
   /** 실제 녹음 형식(recorder.mimeType) */
   mimeType: string;
@@ -116,17 +121,27 @@ export function pickAttemptsToEvict(
  * 부르고 합친다. 연습을 몇 번 해도 모의고사 풀의 순위는 바뀌지 않는다(반대도 같다). keepAlso(지금 쓰는 응시)는 늘 남긴다.
  */
 export function pickAttemptsToEvictByPool(
-  entries: readonly { attemptId: string; createdAt: number; pool?: unknown }[],
+  entries: readonly { attemptId: string; createdAt: number; pool?: unknown; scope?: unknown }[],
   keep: number = TOEIC_REC_KEEP_ATTEMPTS,
   keepAlso: string | null = null,
 ): string[] {
-  return TOEIC_REC_POOLS.flatMap((pool) =>
-    pickAttemptsToEvict(
-      entries.filter((e) => toeicRecPoolOf(e) === pool),
-      keep,
-      keepAlso,
-    ),
-  );
+  // (풀, 사람 칸)마다 따로 센다(SPEC §29-8 10) — 사람 칸이 없는 메타(주인·옛 메타)는 한 칸이라 기존 동작 그대로
+  return TOEIC_REC_POOLS.flatMap((pool) => {
+    const inPool = entries.filter((e) => toeicRecPoolOf(e) === pool);
+    const scopes = [...new Set(inPool.map((e) => toeicRecScopeOf(e)))];
+    return scopes.flatMap((scope) =>
+      pickAttemptsToEvict(
+        inPool.filter((e) => toeicRecScopeOf(e) === scope),
+        keep,
+        keepAlso,
+      ),
+    );
+  });
+}
+
+/** 메타의 사람 칸 — 비었거나 문자열이 아니면 null(주인·옛 메타) */
+export function toeicRecScopeOf(meta: { scope?: unknown }): string | null {
+  return typeof meta.scope === "string" && meta.scope !== "" ? meta.scope : null;
 }
 
 // ───────────────────────── 메모리 폴백(이 탭의 마지막 응시분) ─────────────────────────
@@ -137,7 +152,8 @@ function rememberInMemory(rec: ToeicRecording): void {
   // 다른 응시의 녹음은 비운다 — 탭 메모리에 여러 응시분 바이트를 쌓지 않는다
   // **같은 풀끼리만** 비운다(japanese.md §15-9-4) — 엄마·일본어(둘 다 기기 전용)가 서로를 지우지 않고, 기기 전용 풀이 아직 못 올린
   // 토익 메모리 녹음을 지우지 않으며, 모의고사·연습 풀도 서로 밀어내지 않는다(풀마다 따로 센다 — toeic.md §12-7-6)
-  for (const [k, v] of memory) if (v.attemptId !== rec.attemptId && toeicRecPoolOf(v) === toeicRecPoolOf(rec)) memory.delete(k);
+  // 사람 칸도 같을 때만(SPEC §29-8 10 — 다른 가족의 탭 메모리 녹음을 지우지 않는다)
+  for (const [k, v] of memory) if (v.attemptId !== rec.attemptId && toeicRecPoolOf(v) === toeicRecPoolOf(rec) && toeicRecScopeOf(v) === toeicRecScopeOf(rec)) memory.delete(k);
   memory.set(toeicRecKey(rec.attemptId, rec.q), rec);
 }
 
@@ -224,6 +240,8 @@ export async function saveToeicRecording(input: NewToeicRecording): Promise<"idb
       upload: rec.upload,
       uploadedAt: null,
       retakeId: typeof rec.retakeId === "string" && rec.retakeId !== "" ? rec.retakeId : null,
+      // 사람 칸은 있을 때만 적는다(주인·토익 메타 모양은 그대로)
+      ...(toeicRecScopeOf(rec) !== null ? { scope: toeicRecScopeOf(rec) } : {}),
     };
     const tx = db.transaction([STORE_REC, STORE_META], "readwrite");
     tx.objectStore(STORE_REC).put(rec.blob, key);

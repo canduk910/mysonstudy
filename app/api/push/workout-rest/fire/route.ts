@@ -2,7 +2,7 @@
  * POST /api/push/workout-rest/fire — ⏱ 휴식 알림 발송(SPEC §19-9). Cloud Tasks가 예약 시각에 부른다.
  *
  * PIN 게이트 밖(proxy PUBLIC_PATHS) — 대신 헤더 `x-push-secret`(= PUSH_CRON_SECRET, 틱과 같은 `pushSecretOk`).
- * 본문 = 태스크 payload `{ person: "appa", token, rev, kind: "pre"|"end", at }`.
+ * 본문 = 태스크 payload `{ person: "appa"|"mom"|"eunwoo", token, rev, kind: "pre"|"end", at }`(SPEC §29-8 8 — 세션 화면의 사람).
  * 흐름: 사람 문서를 읽어 `decideRestFire`(rev·token 같음·취소 아님·예정 시각 근처)일 때만, 발송 기록 `rest:appa:{token}:{kind}`를
  *   선점(create 멱등 — Cloud Tasks의 재시도·중복 배달에도 한 번)하고 아빠 기기들에 보낸다(가족 알림과 같은 구독, `deliver`).
  *   발송 기록 id가 `day:` 접두가 아니라 가족 알림의 하루 상한(listPushLog)에 섞이지 않는다. 조용한 시간도 보지 않는다(본인 타이머).
@@ -43,7 +43,7 @@ export async function POST(req: Request) {
     if (!(await store.claimPushLog(`rest:${task.person}:${task.token}:${task.kind}`, new Date(now).toISOString()))) {
       return NextResponse.json({ ok: true, sent: 0, reason: "duplicate" });
     }
-    const sent = await deliver(store, subs, restAlertMessage(task.kind, doc), { ttlSec: REST_ALERT_TTL_SEC, urgency: "high" });
+    const sent = await deliver(store, subs, restAlertMessage(task.kind, doc, task.person), { ttlSec: REST_ALERT_TTL_SEC, urgency: "high" });
     return NextResponse.json({ ok: true, sent });
   } catch (err) {
     console.error("[/api/push/workout-rest/fire] 실패:", err instanceof Error ? err.name : "unknown");

@@ -14,6 +14,17 @@
  */
 
 import { diffDateStrings, isZonedIsoTimestamp, kstDateString, shiftDateString } from "./kst";
+import { AREA_OWNER, personFieldKeep, personOfRecord, type Person } from "./person-scope";
+
+/** 그 사람의 사이클만(SPEC §29-8 1 — person 없음 = 아빠). 페이지·스토어·스트릭·decideStart가 같은 정의를 쓴다 */
+export function workoutCyclesOf<T extends object>(cycles: readonly T[], person: Person): T[] {
+  return cycles.filter((c) => personOfRecord(c, "workout") === person);
+}
+
+/** 사이클이 그 사람 것인가 — 기록·취소·부상 휴식이 다른 사람 사이클을 건드리지 않게(스토어 원자 단위 안에서) */
+export function isWorkoutCycleOf(cycle: object, person: Person): boolean {
+  return personOfRecord(cycle, "workout") === person;
+}
 
 // ===========================================================================
 // 상수
@@ -199,6 +210,11 @@ export interface WorkoutCycleRecord {
    * ⚠️ normalizeWorkoutCycle·recordOf에도 넣어 두었다 — 빠뜨리면 쓰기 직전 정규화가 조용히 지운다(durationSec과 같은 함정).
    */
   injuryRests: WorkoutInjuryRest[];
+  /**
+   * 누구의 사이클인가(SPEC §29-1·§29-8 1) — **없으면 영역 주인(아빠)**. 사건·부상 휴식은 사이클을 따른다.
+   * ⚠️ normalizeWorkoutCycle·recordOf에도 넣었다(빠지면 쓰기 직전 정규화가 조용히 지운다 — §19-8 교훈). 올바른 값만 지킨다.
+   */
+  person?: Person;
 }
 
 /**
@@ -438,6 +454,11 @@ export interface DecideStartInput {
   carryInjury?: boolean;
   todayKst: string;
   nowIso: string;
+  /**
+   * 누가 시작하는가(SPEC §29-8 1) — 활성 고르기·닫기·cycleNo·부상 휴식 이어 붙이기가 **그 사람 사이클만** 본다(다른 사람 사이클을
+   * 닫거나 읽지 않는다). 생략 = 영역 주인(아빠, 옛 호출). 주면 새 사이클에 사람을 적는다.
+   */
+  person?: Person;
 }
 export type DecideStartResult =
   | { status: "conflict"; activeCycleId: string | null }
@@ -506,6 +527,14 @@ function recordOf(c: WorkoutCycleRecord, patch: Partial<WorkoutCycleRecord> = {}
   const m = { ...c, ...patch };
   // 옛 모양 레코드(정규화 전)가 들어와도 undefined가 새지 않게 — 정규화가 []로 채우는 것과 같은 기본값
   const injuryRests = Array.isArray(m.injuryRests) ? m.injuryRests : [];
+  return {
+    // 사람(§29-8 1) — 있을 때만(필드 없음 = 주인). 키를 맨 앞에 두지 않고 아래 순서 뒤에 붙인다(옛 레코드 JSON 모양 그대로)
+    ...recordOfFields(m, injuryRests),
+    ...personFieldKeep(m),
+  };
+}
+
+function recordOfFields(m: WorkoutCycleRecord, injuryRests: WorkoutInjuryRest[]): WorkoutCycleRecord {
   return {
     id: m.id,
     createdAt: m.createdAt,
@@ -1566,7 +1595,24 @@ export function workoutStreakTodayLabel(cycles: readonly WorkoutCycleRecord[], t
  */
 export function workoutKeptDayLabels(cycles: readonly WorkoutCycleRecord[], todayKst: string): Map<string, string> {
   const out = new Map<string, string>();
-  if (!isDateString(todayKst)) return out;
+  for (const [d, reason] of keptReasonsByDay(cycles, todayKst)) out.set(d, keptReasonLabel(reason));
+  return out;
+}
+
+/**
+ * **실제로 운동한 날**만 → 이유 라벨(SPEC §29-8 7) — 세트 기록(사건)이나 재측정을 끝낸 날. 계획 휴식·부상 휴식만 있는 날은 없다.
+ * 트랙이 하나인 엄마·은우의 스트릭 "운동" 한 판이 이것으로 센다(아빠 💪 트랙은 workoutKeptDayLabels 그대로 — §17-7).
+ * 키 ⊂ workoutKeptDays(같은 이유 판정 한 번). 던지지 않는다 — 형식 밖 오늘이면 빈 맵.
+ */
+export function workoutDoneDayLabels(cycles: readonly WorkoutCycleRecord[], todayKst: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const [d, reason] of keptReasonsByDay(cycles, todayKst)) if (reason.kind === "event" || reason.kind === "retest_done") out.set(d, keptReasonLabel(reason));
+  return out;
+}
+
+/** 날짜 → 가장 앞선 지킨 이유(사이클을 가로질러 — 사건 > 재측정 끝냄 > 부상 휴식 > 휴식 슬롯) */
+function keptReasonsByDay(cycles: readonly WorkoutCycleRecord[], todayKst: string): Map<string, KeptReason> {
+  if (!isDateString(todayKst)) return new Map();
   const active = pickActiveWorkoutCycle(cycles);
   const ordered = [...(active ? [active] : []), ...cycles.filter((c) => c !== active).sort(compareNewest)];
   // 우선순위는 **사이클을 가로질러** 이유 종류로 정한다(§19-10 사건 > 재측정 끝냄 > 부상 휴식 > 휴식 슬롯 — QA F1).
@@ -1578,8 +1624,7 @@ export function workoutKeptDayLabels(cycles: readonly WorkoutCycleRecord[], toda
       if (!cur || KEPT_REASON_RANK[reason.kind] < KEPT_REASON_RANK[cur.kind]) best.set(d, reason);
     }
   }
-  for (const [d, reason] of best) out.set(d, keptReasonLabel(reason));
-  return out;
+  return best;
 }
 
 /** 지킨 날 이유의 우선순위(작을수록 앞) — keptDaysOfCycle(한 사이클 안)과 workoutKeptDayLabels(사이클 사이)이 같은 순서 */
@@ -1663,7 +1708,9 @@ export function decideUndo(cycle: WorkoutCycleRecord, input: DecideUndoInput): D
  * - 레거시로 활성이 여럿이면 나머지도 전부 닫는다(활성 최대 1개로 수렴).
  * 입력 형태(RM 1~150 정수, startDate = 오늘 또는 내일, newId)가 어긋나면 RangeError.
  */
-export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: DecideStartInput, newId: string): DecideStartResult {
+export function decideStart(everyCycle: readonly WorkoutCycleRecord[], input: DecideStartInput, newId: string): DecideStartResult {
+  // 사람 필터를 판정 맨 앞에서(§29-8 1) — 아래 모든 판정(활성·닫기·cycleNo)은 그 사람 사이클만 본다. 스토어가 트랜잭션 안에서 부른다
+  const allCycles = workoutCyclesOf(everyCycle, input.person ?? AREA_OWNER.workout);
   assertDateString(input.todayKst, "todayKst");
   assertDateString(input.startDate, "startDate");
   assertNonEmpty(input.nowIso, "nowIso");
@@ -1728,6 +1775,7 @@ export function decideStart(allCycles: readonly WorkoutCycleRecord[], input: Dec
       carryScope !== null && openActive
         ? [{ startDate: input.todayKst, endDate: null, note: openActive.note, startedAt: input.nowIso, scope: carryScope, earlierScopes: [] }]
         : [],
+    ...(input.person !== undefined ? { person: input.person } : {}),
   };
   return {
     status: "ok",
@@ -1974,5 +2022,7 @@ export function normalizeWorkoutCycle(raw: unknown): WorkoutCycleRecord {
     events: normalizeEvents(d.events, id),
     // ⚠️ 새 필드 — 빠뜨리면 두 스토어가 쓰기 직전에 태우는 이 정규화가 부상 휴식을 조용히 지운다(§19-10)
     injuryRests: normalizeInjuryRests(d.injuryRests, id),
+    // 사람(§29-8 1) — 없으면 필드를 만들지 않는다(주인). 모르는 값은 그대로 둬 누구 것도 아니게(주인으로 접지 않는다 — QA P3)
+    ...personFieldKeep(d),
   };
 }

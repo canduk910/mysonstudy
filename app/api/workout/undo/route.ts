@@ -12,6 +12,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { isProdGuardError } from "@/lib/prod-guard";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { getStore } from "@/lib/store";
 import type { WorkoutUndoRequest, WorkoutUndoResponse } from "@/lib/workout-contract";
 
@@ -38,6 +39,9 @@ function json(body: WorkoutUndoResponse, status = 200) {
 }
 
 export async function POST(req: Request) {
+  // 누구의 운동인가(SPEC §29-8 1·3) — 없으면 주인(아빠), 틀리면 400. 판정은 그 사람 사이클만(스토어 원자 단위 안)
+  const who = resolveRequestPerson(req, "workout");
+  if (!who.ok) return who.response;
   const store = getStore();
 
   let raw: unknown;
@@ -61,7 +65,7 @@ export async function POST(req: Request) {
   const { cycleId, expectedRev } = parsed.data;
 
   try {
-    const result = await store.undoWorkoutEvent(cycleId, { expectedRev });
+    const result = await store.undoWorkoutEvent(cycleId, { expectedRev }, who.person);
     switch (result.status) {
       case "ok":
         return json({ ok: true, cycleId: result.record.id, rev: result.record.rev });

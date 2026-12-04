@@ -22,6 +22,8 @@ import { speakQueue, unlockSpeechPlayback } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 import { toeicAudioBaseType, toeicAudioFileName } from "@/lib/toeic-attempt-contract";
 import { getToeicRecording, saveToeicRecording } from "@/lib/toeic-rec-store";
+import { personFetch } from "@/lib/person-fetch";
+import { AREA_OWNER, areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 
 type Stage = 0 | 1 | 2 | 3 | 4;
 export interface MomTestRunnerItem { id: string; en: string; ko: string; frameText: string }
@@ -31,6 +33,8 @@ export interface MomTestRunnerProps {
   items: MomTestRunnerItem[];
   /** 이미 끝낸 테스트 — 있으면 결과 화면부터 */
   saved: MomTestRecord | null;
+  /** 누구의 테스트인가(SPEC §29-8 5) — 생략 = 주인(엄마) 옛 경로. 저장·총평은 helper(personFetch)로, 기기 녹음은 사람 칸(scope)으로 */
+  view?: PersonView;
 }
 
 type Phase =
@@ -70,7 +74,8 @@ function badgeOf(v: MomVerdict): string {
   return v === "pass" ? "✅" : v === "close" ? "🙂" : v === "retry" ? "🔁" : "⏭️";
 }
 
-export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps) {
+export default function MomTestRunner({ week, items, saved, view = ownerView("mom") }: MomTestRunnerProps) {
+  const person = view.person;
   const [mode, setMode] = useState<Mode>(saved ? "result" : "test");
   const [record, setRecord] = useState<MomTestRecord | null>(saved);
   const [summary, setSummary] = useState<Summary>(saved?.summaryKo ? { kind: "ok", ...saved.summaryKo } : { kind: "none" });
@@ -183,7 +188,7 @@ export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps
     const ac = new AbortController();
     const timer = window.setTimeout(() => ac.abort(), MOM_SUMMARY_CLIENT_TIMEOUT_MS);
     try {
-      const res = await fetch(`/api/mom/tests/${encodeURIComponent(id)}/summary`, { method: "POST", signal: ac.signal });
+      const res = await personFetch(person, `/api/mom/tests/${encodeURIComponent(id)}/summary`, { method: "POST", signal: ac.signal });
       const data = (await res.json().catch(() => null)) as { ok?: boolean; summaryKo?: { goodKo?: unknown; fixKo?: unknown } } | null;
       if (!aliveRef.current) return;
       const s = data?.ok ? data.summaryKo : null;
@@ -194,7 +199,7 @@ export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps
     } finally {
       window.clearTimeout(timer);
     }
-  }, []);
+  }, [person]);
 
   const save = useCallback(async () => {
     if (!idRef.current) idRef.current = newClientId();
@@ -211,7 +216,7 @@ export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps
     };
     setMode("saving");
     try {
-      const res = await fetch("/api/mom/tests", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const res = await personFetch(person, "/api/mom/tests", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
       if (!res.ok || !data?.ok) throw new Error(`save ${res.status}`);
       if (!aliveRef.current) return;
@@ -223,7 +228,7 @@ export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps
     } catch {
       if (aliveRef.current) setMode("saveError");
     }
-  }, [week, items, requestSummary]);
+  }, [week, items, requestSummary, person]);
 
   // ── 진행 ──
   const cur = items[qi] ?? null;
@@ -278,7 +283,7 @@ export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps
     let status = 0;
     let data: { ok?: boolean; text?: string } | null = null;
     try {
-      const res = await fetch("/api/mom/transcribe", { method: "POST", body: fd, signal: ac.signal });
+      const res = await personFetch(person, "/api/mom/transcribe", { method: "POST", body: fd, signal: ac.signal });
       status = res.status;
       data = (await res.json().catch(() => null)) as { ok?: boolean; text?: string } | null;
     } catch {
@@ -327,6 +332,8 @@ export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps
       await saveToeicRecording({
         attemptId: idRef.current,
         pool: "mom",
+        // 같은 기기 다른 가족의 테스트 녹음이 내 녹음을 밀어내지 않게 사람 칸(SPEC §29-8 10) — 주인(엄마)은 옛 칸 그대로
+        ...(person !== AREA_OWNER.mom ? { scope: person } : {}),
         q,
         blob: result.blob,
         mimeType: result.mimeType,
@@ -497,7 +504,7 @@ export default function MomTestRunner({ week, items, saved }: MomTestRunnerProps
           })}
         </ol>
 
-        <Link href="/mom" className="u-btn u-btn-primary mt-6 w-full text-lg" style={BIG}>
+        <Link href={areaHref(view, "/mom")} className="u-btn u-btn-primary mt-6 w-full text-lg" style={BIG}>
           홈으로
         </Link>
       </div>

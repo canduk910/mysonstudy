@@ -12,7 +12,7 @@ import { MOM_SUMMARY_CALL_OPTIONS, MOM_SUMMARY_SYSTEM_PROMPT, buildMomSummaryUse
 import { summarizeMomTest } from "../lib/ai/mom/calls";
 import { MOM_CLOSE_CONTENT, MOM_PASS_CONTENT } from "../lib/mom-judge";
 import { checkSpecSync, extractSpecBlocks, printSpecSyncDetails } from "./spec-sync";
-import { isDeviceOnlyPool, toeicRecPoolOf } from "../lib/toeic-rec-store";
+import { isDeviceOnlyPool, pickAttemptsToEvictByPool, toeicRecPoolOf, toeicRecScopeOf } from "../lib/toeic-rec-store";
 import { buildMomWeeks, isFullMomLesson, momPickTestItems, momProgress, momStageOfWeek, momTestSize, momToday, MOM_REVIEW_WEEKS } from "../lib/mom-plan";
 
 /** 실호출 게이트 — 둘 다 맞을 때만 네트워크를 연다(EVAL_OFFLINE_ONLY는 2차 방어선) */
@@ -200,7 +200,7 @@ export function fakeBlock(id: string, week: number, stage: 0 | 1 | 2 | 3 | 4, n 
   const A = "배선";
   const tr = src("../app/api/mom/transcribe/route.ts");
   add(A, "받아쓰기: 키 검사가 formData보다 먼저·기대 문장 미전송", tr.indexOf("no_api_key") < tr.indexOf("formData()") && /transcribeAnswer\(/.test(tr) && !/prompt|expected|answer\s*:/.test(tr.replace(/transcribeAnswer/g, "")));
-  add(A, "진입: 첫 화면 → 엄마(/mama) → 생활영어(/mom)", /href="\/mama"/.test(src("../app/page.tsx")) && /href="\/mom"/.test(src("../app/mama/page.tsx")));
+  add(A, "진입: 첫 화면 → 엄마(/mama) → 생활영어(/mama/mom — 사람 경로 §29-2, 옛 /mom도 그대로 엄마 화면)", /href="\/mama"/.test(src("../app/page.tsx")) && /href="\/mama\/mom"/.test(src("../app/mama/page.tsx")) && /ownerView\("mom"\)/.test(src("../app/mom/page.tsx")));
 }
 
 // ── 6) 레슨 대본·저장 ──
@@ -264,6 +264,29 @@ export function fakeBlock(id: string, week: number, stage: 0 | 1 | 2 | 3 | 4, n 
   const mine = fnBody("listAllToeicRecordingMetas");
   add(A, "\"내 녹음\" 목록: 메모리·IndexedDB 둘 다 기기 전용 풀 제외", (mine.match(/filter\(\(\w+\) => !isDeviceOnlyPool\(\w+\)\)/g) ?? []).length === 2);
   add(A, "메모리 폴백: 같은 풀끼리만 비운다(엄마·일본어·토익 풀이 서로 비우지 않는다)", /toeicRecPoolOf\(v\) === toeicRecPoolOf\(rec\)/.test(fnBody("rememberInMemory")));
+}
+
+// ── 7-1) 사람별 기록(SPEC §29-1·§29-8 3·10) — 레슨·테스트·총평·기기 녹음 풀 ──
+{
+  const A = "사람별";
+  // 기기 녹음 풀 밀어내기 — (풀, 사람 칸)마다 따로 센다. 주인(칸 없음)·옛 메타는 한 칸이라 기존 동작 그대로
+  const E = (id: string, t: number, scope?: string) => ({ attemptId: id, createdAt: t, pool: "mom", ...(scope ? { scope } : {}) });
+  const ev = pickAttemptsToEvictByPool([E("m1", 1), E("m2", 2), E("m3", 3), E("e1", 0, "eunwoo")], 2).sort();
+  const evOld = pickAttemptsToEvictByPool([E("m1", 1), E("m2", 2), E("m3", 3)], 2);
+  add(A, "녹음 풀 — 은우 녹음은 엄마 녹음을 밀어내지 않는다(사람 칸) · 칸 없는 메타는 기존 그대로", JSON.stringify(ev) === JSON.stringify(["m1"]) && JSON.stringify(evOld) === JSON.stringify(["m1"]) && toeicRecScopeOf({ scope: "" }) === null && toeicRecScopeOf({ scope: "appa" }) === "appa", `ev=${ev.join()}`);
+  add(A, "저장 본문에 person을 받지 않는다(strict — 사람은 ?person= 쿼리로만)", (() => {
+    const lesson = { id: "c-1", lessonId: "w5-d1", startedAt: "2026-10-10T00:00:00.000Z", finishedAt: "2026-10-10T00:05:00.000Z", checks: [{ sentenceId: "b1-s0", verdict: "pass", transcript: "i would like item 0", hintLevel: 0 }] };
+    const test = { id: "t-1", week: 5, startedAt: lesson.startedAt, finishedAt: lesson.finishedAt, items: [{ sentenceId: "b1-s0", verdict: "close", transcript: "i like item", recorded: true }] };
+    return momLessonSaveSchema.safeParse(lesson).success && !momLessonSaveSchema.safeParse({ ...lesson, person: "appa" }).success && momTestSaveSchema.safeParse(test).success && !momTestSaveSchema.safeParse({ ...test, person: "appa" }).success;
+  })());
+  const routes = src("../app/api/mom/lessons/route.ts") + src("../app/api/mom/tests/route.ts");
+  add(A, "레슨·테스트 저장 — resolveRequestPerson · person을 찍는다 · 같은 id가 다른 사람 것이면 409 id_conflict", (routes.match(/resolveRequestPerson\(req, "mom"\)/g) ?? []).length >= 2 && (routes.match(/person: who\.person|, person \}|person\b[^\n]*\.\.\.parsed\.data|\.\.\.parsed\.data, person/g) ?? []).length >= 2 && /id_conflict/.test(routes));
+  const sm = src("../app/api/mom/tests/[id]/summary/route.ts").replace(/\/\*[\s\S]*?\*\//g, "");
+  add(A, "총평 — 그 사람 테스트가 아니면 404(AI 호출 전)", /personOfRecord\(found, "mom"\) === who\.person/.test(sm) && sm.indexOf("not_found") < sm.indexOf("summarizeMomTest("));
+  const pages = src("../components/area-pages/mom-pages.tsx");
+  add(A, "화면 — 진도·감속·테스트·복습은 그 사람 레슨·테스트만(recordsOfPerson) · 복습 큐도 그 사람", /recordsOfPerson\(lessons, "mom", view\.person\)/.test(pages) && /recordsOfPerson\(tests, "mom", view\.person\)/.test(pages) && /loadReviewQueue\("mom", [\s\S]{0,60}?view\.person\)/.test(pages));
+  const runners = src("../components/mom-lesson-runner.tsx") + src("../components/mom-test-runner.tsx") + src("../components/mom-import-button.tsx") + src("../components/mom-home.tsx");
+  add(A, "화면 — 영역 API는 personFetch로만 · 링크는 areaHref · 주인 아닌 사람 녹음엔 scope", /personFetch\(/.test(runners) && !/[^n]fetch\(\s*[`"']\/api\/(mom|review)\//.test(runners) && /areaHref\(/.test(runners) && /scope: person/.test(runners));
 }
 
 // ── 8) spec-sync — 원문 바이트 대조 + JSON Schema 의미 동치 + 호출 옵션 문장 + 판정 상수 ──

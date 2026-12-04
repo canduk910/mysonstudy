@@ -11,6 +11,8 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import type { MomImportResult } from "@/lib/mom-contract";
+import { personFetch } from "@/lib/person-fetch";
+import { AREA_OWNER, type Person } from "@/lib/person-scope";
 
 /** 가져오기 파일 크기 상한(클라이언트 사전 차단 — 라우트와 같은 5MB) */
 const MOM_IMPORT_FILE_MAX_BYTES = 5 * 1024 * 1024;
@@ -19,7 +21,7 @@ type MomImportResponse =
   | ({ ok: true } & MomImportResult)
   | { ok: false; error: string; messageKo: string; issues?: { path: string; message: string }[] };
 
-export default function MomImportButton({ label = "📥 파일로 가져오기" }: { label?: string }) {
+export default function MomImportButton({ label = "📥 파일로 가져오기", person = AREA_OWNER.mom }: { label?: string; person?: Person }) {
   const router = useRouter();
   const fileRef = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
@@ -45,7 +47,8 @@ export default function MomImportButton({ label = "📥 파일로 가져오기" 
     busyRef.current = true;
     setBusy(true);
     try {
-      const res = await fetch("/api/mom/import", {
+      // 내용은 가족 공용 한 벌 — 사람은 서버가 쓰지 않지만 영역 API는 한 관문(personFetch)으로 부른다(SPEC §29-8 3)
+      const res = await personFetch(person, "/api/mom/import", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),

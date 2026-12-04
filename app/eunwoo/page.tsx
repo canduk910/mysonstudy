@@ -50,6 +50,31 @@ export default function EunwooHubPage() {
           </span>
         </Link>
 
+        {/* 사람별 기록(SPEC §29-2) — 가족의 다른 코스도 은우 경로로(기록은 은우 것만) */}
+        <Link href="/eunwoo/japanese/daily" className="u-entry u-entry-secondary">
+          <span className="u-entry-icon" aria-hidden>
+            🗓️
+          </span>
+          <span className="u-entry-title">오늘의 일본어</span>
+          <span className="u-entry-desc">하루 30분 · 90회 과정 — 회화 따라 말하기·단어·복습. 진도·기록은 은우 것만.</span>
+        </Link>
+
+        <Link href="/eunwoo/mom" className="u-entry u-entry-secondary">
+          <span className="u-entry-icon" aria-hidden>
+            💬
+          </span>
+          <span className="u-entry-title">생활영어 · 소리 블록</span>
+          <span className="u-entry-desc">소리 블록 틀로 듣고 따라 하고 말해요. 진도·기록은 은우 것만.</span>
+        </Link>
+
+        <Link href="/eunwoo/workout" className="u-entry u-entry-secondary">
+          <span className="u-entry-icon" aria-hidden>
+            💪
+          </span>
+          <span className="u-entry-title">운동 · 러시안 파이터</span>
+          <span className="u-entry-desc">풀업·푸시업 사다리 — 오늘 할 세트를 계산해 주고, 기록하면 다음 날을 정해요.</span>
+        </Link>
+
         {/* 🗽 매일 영어회화(SPEC §28-3) — 세 허브 모두의 과목 목록에 */}
         <EnTalkHubCard person="eunwoo" />
       </div>

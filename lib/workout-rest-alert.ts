@@ -13,9 +13,23 @@
 
 import { exerciseKo } from "./workout-voice";
 import type { WorkoutStep } from "./workout";
+import type { PushPerson } from "./push-contract";
+import type { Person } from "./person-area";
 
-/** 운동 세션은 기기 하나 — 알림 받는 사람은 아빠 고정(문서 id) */
+/** 기본(옛 화면·요청에 사람이 없을 때) 알림 받는 사람 — 운동 영역 주인(아빠) */
 export const WORKOUT_REST_ALERT_PERSON = "appa" as const;
+
+/**
+ * 운동 화면의 사람(SPEC §29-8 8) → 알림 사람(푸시 구독의 사람 값 — 엄마는 `mom`). 휴식 알림 문서 id·태스크·발송 대상이 이 값이다.
+ */
+export function restAlertPushPerson(person: Person): PushPerson {
+  return person === "mama" ? "mom" : person;
+}
+
+/** 알림을 누르면 여는 곳 — 아빠(주인)는 옛 `/workout`, 다른 사람은 그 사람 경로 운동 화면 */
+export function restAlertUrlFor(person: PushPerson): string {
+  return person === "appa" ? REST_ALERT_URL : person === "mom" ? "/mama/workout" : "/eunwoo/workout";
+}
 /** 남은 30초 알림 */
 export const REST_ALERT_PRE_MS = 30_000;
 /** 남은 시간이 30초 + 이 여유 이하로 숨겨지면 30초 알림은 건너뛴다(곧 끝 알림이 온다 — 두 개가 붙어 오지 않게) */
@@ -61,7 +75,8 @@ export interface WorkoutRestAlertRecord {
 
 /** 태스크 본문(Cloud Tasks → fire 라우트) */
 export interface RestAlertTaskPayload {
-  person: typeof WORKOUT_REST_ALERT_PERSON;
+  /** 알림 받는 사람(SPEC §29-8 8 — 세션 화면의 사람) */
+  person: PushPerson;
   token: string;
   rev: number;
   kind: RestAlertKind;
@@ -89,7 +104,7 @@ export function restNowPlayingText(next: Pick<WorkoutStep, "exercise" | "setInde
 }
 
 /** 알림 문구 — 30초 전: "휴식 30초 남음" / 끝: "휴식 끝 — 3세트 시작해요". 본문은 다음 세트 라벨 */
-export function restAlertMessage(kind: RestAlertKind, doc: Pick<WorkoutRestAlertRecord, "label" | "setNo">): {
+export function restAlertMessage(kind: RestAlertKind, doc: Pick<WorkoutRestAlertRecord, "label" | "setNo">, person: PushPerson = WORKOUT_REST_ALERT_PERSON): {
   title: string;
   body: string;
   url: string;
@@ -97,9 +112,9 @@ export function restAlertMessage(kind: RestAlertKind, doc: Pick<WorkoutRestAlert
   renotify: boolean;
 } {
   if (kind === "pre") {
-    return { title: "휴식 30초 남음", body: `다음 · ${doc.label}`, url: REST_ALERT_URL, tag: REST_ALERT_TAG, renotify: true };
+    return { title: "휴식 30초 남음", body: `다음 · ${doc.label}`, url: restAlertUrlFor(person), tag: REST_ALERT_TAG, renotify: true };
   }
-  return { title: `휴식 끝 — ${doc.setNo}세트 시작해요`, body: doc.label, url: REST_ALERT_URL, tag: REST_ALERT_TAG, renotify: true };
+  return { title: `휴식 끝 — ${doc.setNo}세트 시작해요`, body: doc.label, url: restAlertUrlFor(person), tag: REST_ALERT_TAG, renotify: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -254,12 +269,12 @@ export function parseRestAlertRequest(raw: unknown): { ok: true; value: RestAler
 export function parseRestAlertTask(raw: unknown): RestAlertTaskPayload | null {
   if (typeof raw !== "object" || raw === null) return null;
   const o = raw as Record<string, unknown>;
-  if (o.person !== WORKOUT_REST_ALERT_PERSON) return null;
+  if (o.person !== "appa" && o.person !== "mom" && o.person !== "eunwoo") return null;
   if (typeof o.token !== "string" || o.token.length === 0 || o.token.length > 100) return null;
   if (typeof o.rev !== "number" || !Number.isInteger(o.rev) || o.rev < 1) return null;
   if (o.kind !== "pre" && o.kind !== "end") return null;
   if (typeof o.at !== "number" || !Number.isFinite(o.at)) return null;
-  return { person: WORKOUT_REST_ALERT_PERSON, token: o.token, rev: o.rev, kind: o.kind, at: o.at };
+  return { person: o.person, token: o.token, rev: o.rev, kind: o.kind, at: o.at };
 }
 
 /** 저장 문서 정규화(두 백엔드 읽기 공용). 깨졌으면 null */

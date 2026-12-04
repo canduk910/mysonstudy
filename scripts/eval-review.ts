@@ -556,7 +556,7 @@ async function recordChecks(): Promise<void> {
   const fs = src("../lib/store-firestore.ts");
   const seed = src("../scripts/seed.ts");
   add(A, "파일 백엔드: DbShape·emptyDb·readDb(정규화)·mergeDbForSeed(mergeById)·mutate 안에서 decideReview", /reviewSchedules: ReviewScheduleRecord\[\];/.test(store) && /reviewSchedules: \[\],/.test(store) && /reviewSchedules: \(parsed\.reviewSchedules \?\? \[\]\)\.map\(\(d\) => normalizeReviewSchedule\(d\)\)/.test(store) && /reviewSchedules: mergeById\(cur\.reviewSchedules, seed\.reviewSchedules\)/.test(store) && /this\.mutate\(\(db\) => \{\s*const i = db\.reviewSchedules[\s\S]{0,200}decideReview\(/.test(store) && /reviewSchedules: \[\],/.test(seed));
-  add(A, "Firestore: runTransaction 안에서 tx.get 뒤 decideReview → applied일 때만 tx.set · 문서 id = reviewDocId · 읽기는 area where 하나", /async applyReviewOutcome[\s\S]{0,200}reviewDocId\(input\.area, input\.itemKey\)[\s\S]{0,120}runTransaction[\s\S]{0,200}tx\.get\(ref\)[\s\S]{0,200}decideReview\(prev, input\)[\s\S]{0,80}if \(decision\.kind === "applied"\) tx\.set/.test(fs) && /where\("area", "==", area\)\.get\(\)/.test(fs) && !/reviewSchedules\(\)[^;]*orderBy/.test(fs));
+  add(A, "Firestore: runTransaction 안에서 tx.get 뒤 decideReview → applied일 때만 tx.set · 문서 id = reviewDocId · 읽기는 area where 하나", /async applyReviewOutcome[\s\S]{0,200}reviewDocId\(input\.area, input\.itemKey(?:, input\.person)?\)[\s\S]{0,120}runTransaction[\s\S]{0,200}tx\.get\(ref\)[\s\S]{0,200}decideReview\(prev, input\)[\s\S]{0,80}if \(decision\.kind === "applied"\) tx\.set/.test(fs) && /where\("area", "==", area\)\.get\(\)/.test(fs) && !/reviewSchedules\(\)[^;]*orderBy/.test(fs));
   const streak = src("../lib/streak-server.ts");
   add(A, "스트릭 라우트: 세 트랙에 각자 영역 복습만(english→은우·japanese→일본어·toeic→영어) · 못 읽으면 복습만 빼고 · 라벨은 다른 기록이 없을 때만", /listReviewSchedules\(\)\.catch/.test(streak) && /\.\.\.talkStreakSessions\(talks\), \.\.\.reviewStreakSessions\(reviewsOf\("english"\)\)/.test(streak) && /\.\.\.jaKanji, \.\.\.reviewStreakSessions\(reviewsOf\("japanese"\)\)/.test(streak) && /reviewStreakSessions\(reviewsOf\("toeic"\)\)/.test(streak) && /if \(eunwoo\.todayLabel === null\) eunwoo\.todayLabel = reviewTodayLabel\(reviewsOf\("english"\)/.test(streak) && !/reviewsOf\("japanese"\)[^\n]*eunwoo/.test(streak));
   const examRows: [string, boolean][] = [["/english/review", true], ["/japanese/review", true], ["/toeic/review", true], ["/toeic/review?x=1", true], ["/mom/review", true], ["/english/reviews", false], ["/english/review/x", false]];
@@ -568,11 +568,16 @@ async function recordChecks(): Promise<void> {
   add(A, "AI 0: 복습 파일 어디에도 lib/ai·openai·callWithSchema·OPENAI_API_KEY 없음", reviewFiles.every((f) => !/from "[^"]*\/ai\/|from "openai"|callWithSchema|OPENAI_API_KEY/.test(f)));
   const eng = src("../lib/review-schedule.ts");
   const imports = [...eng.matchAll(/^import[^;]*from "([^"]+)"/gm)].map((m) => m[1]);
-  add(A, "번들 경계: 엔진의 런타임 import는 ./kst뿐(러너가 값으로 import)", imports.length === 1 && imports[0] === "./kst", imports.join(","));
+  // 사람별 기록(SPEC §29-8 4)으로 ./person-scope가 더해졌다 — 그 모듈 자체가 런타임 import 0이라 러너 번들 경계는 그대로
+  const psImports = [...src("../lib/person-scope.ts").matchAll(/^import (?!type )[^;]*from "([^"]+)"/gm)].map((m) => m[1]);
+  add(A, "번들 경계: 엔진의 런타임 import는 ./kst·./person-scope뿐(person-scope는 런타임 import 0 — 러너가 값으로 import)", imports.length === 2 && imports[0] === "./kst" && imports[1] === "./person-scope" && psImports.length === 0, imports.join(","));
   const contract = src("../lib/review-contract.ts");
   add(A, "계약: 타입 전용(import type만)", [...contract.matchAll(/^import (?!type )/gm)].length === 0);
-  const pages = ["../app/english/review/page.tsx", "../app/japanese/review/page.tsx", "../app/toeic/review/page.tsx"].map(src);
-  add(A, "러너 페이지 셋: force-dynamic · loadReviewQueue · 영역 맞음 · 은우는 문제 맞히기 러너(§23-11)", pages.every((p) => /export const dynamic = "force-dynamic"/.test(p) && /loadReviewQueue\(/.test(p)) && /loadReviewQueue\("english"/.test(pages[0]) && /loadReviewQueue\("japanese"/.test(pages[1]) && /loadReviewQueue\("toeic"/.test(pages[2]) && /<ReviewQuizRunner/.test(pages[0]) && /buildEnglishReviewQuiz\(q\.cards, books, today\)/.test(pages[0]) && !/ReviewRunner\b/.test(pages[0].replace(/ReviewQuizRunner/g, "")));
+  // 일본어 러너 본문은 사람별 기록(§29-8 5)으로 components/area-pages/ja-daily-pages.tsx(JaReviewBody)로 옮겼다 — 페이지(옛 경로·사람 경로)는 force-dynamic 얇은 껍데기
+  const jaReviewPage = src("../app/japanese/review/page.tsx");
+  const jaReviewBody = src("../components/area-pages/ja-daily-pages.tsx");
+  const pages = [src("../app/english/review/page.tsx"), `${jaReviewPage}\n${jaReviewBody}`, src("../app/toeic/review/page.tsx")];
+  add(A, "러너 페이지 셋: force-dynamic · loadReviewQueue · 영역 맞음 · 은우는 문제 맞히기 러너(§23-11)", ["appa", "mama", "eunwoo"].every((p) => /export const dynamic = "force-dynamic"/.test(src(`../app/${p}/japanese/review/page.tsx`))) && pages.every((p) => /export const dynamic = "force-dynamic"/.test(p) && /loadReviewQueue\(/.test(p)) && /loadReviewQueue\("english"/.test(pages[0]) && /loadReviewQueue\("japanese"/.test(pages[1]) && /loadReviewQueue\("toeic"/.test(pages[2]) && /<ReviewQuizRunner/.test(pages[0]) && /buildEnglishReviewQuiz\(q\.cards, books, today\)/.test(pages[0]) && !/ReviewRunner\b/.test(pages[0].replace(/ReviewQuizRunner/g, "")));
   const hubs = ["../app/english/page.tsx", "../app/japanese/page.tsx", "../app/toeic/page.tsx"].map(src);
   add(A, "허브 셋에 오늘의 복습 카드(영역·말투 맞음)", /<ReviewTodayCard area="english" tone="kid" \/>/.test(hubs[0]) && /<ReviewTodayCard area="japanese" tone="adult" \/>/.test(hubs[1]) && /<ReviewTodayCard area="toeic" tone="adult" \/>/.test(hubs[2]));
   const rec = src("../app/api/review/record/route.ts");
@@ -734,7 +739,8 @@ async function recordChecks(): Promise<void> {
 
   // ⑨ 배선 — 은우 러너만 바뀌고 일본어·토익·엄마는 힌트 사다리 러너 그대로
   const qr = src("../components/review-quiz-runner.tsx");
-  const otherPages = ["../app/japanese/review/page.tsx", "../app/toeic/review/page.tsx", "../app/mom/review/page.tsx"].map(src);
+  // 일본어·엄마 러너 본문은 components/area-pages(사람별 기록 §29-8 5)
+  const otherPages = ["../components/area-pages/ja-daily-pages.tsx", "../app/toeic/review/page.tsx", "../components/area-pages/mom-pages.tsx"].map(src);
   add(A, "일본어·토익·엄마 페이지는 ReviewRunner 그대로 · 문제 맞히기 모듈 import 0", otherPages.every((p) => /import ReviewRunner from "@\/components\/review-runner"/.test(p) && !/review-quiz/.test(p)) && !/review-quiz/.test(src("../components/review-runner.tsx")));
   add(A, "문제 맞히기 러너: 채점은 reviewQuizOutcome 하나 · 표현 도우미 막음 · 스트릭 이벤트 · 자기 판정/힌트 버튼 없음", /reviewQuizOutcome\(choice, question\.card\.answer\.main\)/.test(qr) && /usePhraseHelperBlock\(\)/.test(qr) && /STREAK_REFRESH_EVENT/.test(qr) && !/review-judge-|review-hint|hintLevel:|judge: "/.test(qr));
   add(A, "러너 비용·hydration: 프리페치·speakQueue·/api/tts 0 · speak는 고르는 탭과 🔊 onClick에서만(2곳) · Math.random·Date 0", !/prefetchSpeech|speakQueue|prepareSpeech|\/api\/tts|Math\.random|new Date|Date\.now/.test(qr) && (qr.match(/speak\(/g) ?? []).length === 2 && /onClick=\{\(\) => speak\(answer, "en-US"\)\}/.test(qr));
@@ -930,13 +936,46 @@ async function weakWordChecks(): Promise<void> {
   add(A, "비용·hydration 0: 프리페치·speakQueue·fetch·Date·localStorage 없음 · speak는 🔊 onClick 한 곳", !/prefetchSpeech|speakQueue|fetch\(|new Date|Date\.now|localStorage/.test(view) && (view.match(/speak\(/g) ?? []).length === 1 && /onClick=\{\(\) => w\.speak && speak\(/.test(view));
   const pure = src("../lib/ja-weak-words.ts");
   add(A, "번들 경계: 순수 모듈은 타입 import만 · 새 저장 쓰기·AI 0", [...pure.matchAll(/^import (?!type )/gm)].length === 0 && [pure, view, page, src("../components/ja-weak-card.tsx"), src("../app/api/japanese/weak/route.ts")].every((f) => !/from "[^"]*\/ai\/|openai|OPENAI_API_KEY|applyReviewOutcome|recordReview/.test(f)));
-  add(A, "들어가는 길 셋 · 오류 상태 · force-dynamic · 복습 끝 링크는 일본어만", /<JaWeakCard \/>/.test(src("../app/japanese/page.tsx")) && /href="\/japanese\/weak"/.test(src("../components/ja-daily-home.tsx")) && /summaryLink=\{\{ href: "\/japanese\/weak"/.test(src("../app/japanese/review/page.tsx")) && ["toeic", "mom", "english"].every((a) => !/summaryLink|japanese\/weak/.test(src(`../app/${a}/review/page.tsx`))) && /data-testid="ja-weak-error"/.test(page) && /dynamic = "force-dynamic"/.test(page));
+  add(A, "들어가는 길 셋 · 오류 상태 · force-dynamic · 복습 끝 링크는 일본어만", /<JaWeakCard \/>/.test(src("../app/japanese/page.tsx")) && /href="\/japanese\/weak"/.test(src("../components/ja-daily-home.tsx")) && /summaryLink: \{ href: "\/japanese\/weak"/.test(src("../components/area-pages/ja-daily-pages.tsx")) && /isOwner \? \{ summaryLink/.test(src("../components/area-pages/ja-daily-pages.tsx")) && ["toeic", "mom", "english"].every((a) => !/summaryLink|japanese\/weak/.test(src(`../app/${a}/review/page.tsx`))) && !/summaryLink|japanese\/weak/.test(src("../components/area-pages/mom-pages.tsx")) && /data-testid="ja-weak-error"/.test(page) && /dynamic = "force-dynamic"/.test(page));
 }
 
 // ---------------------------------------------------------------------------
 void (async () => {
 await recordChecks();
 await weakWordChecks();
+
+// ── 사람별 기록(SPEC §29-8 4) — 문서 id·판정·출처·사람 파라미터 ──
+{
+  const A = "사람별";
+  const { reviewSourcesFor, parseReviewPerson } = await import("../lib/review-server");
+  const ownerId = reviewDocId("japanese", "ja-word:猫");
+  add(A, "문서 id — 주인은 옛 id 그대로(person 생략·주인 명시 같음) · 다른 사람만 사람 접미", reviewDocId("japanese", "ja-word:猫", "appa") === ownerId && reviewDocId("japanese", "ja-word:猫", "mama") !== ownerId && reviewDocId("japanese", "ja-word:猫", "mama").startsWith(ownerId) && reviewDocId("mom", "mom-sentence:b1-s0", "mama") === reviewDocId("mom", "mom-sentence:b1-s0"), reviewDocId("japanese", "ja-word:猫", "mama"));
+  const D = "2026-10-03";
+  const appaRec = decideReview(null, { area: "japanese", itemKey: "ja-word:猫", outcome: { hintLevel: 0, judge: "got" }, todayKst: "2026-10-01", nowIso: "2026-10-01T03:00:00.000Z" });
+  const mamaOnAppa = appaRec.kind === "applied" ? decideReview(appaRec.record, { area: "japanese", itemKey: "ja-word:猫", outcome: { hintLevel: 0, judge: "got" }, todayKst: D, nowIso: `${D}T03:00:00.000Z`, person: "mama" }) : null;
+  add(
+    A,
+    "판정 — 다른 사람 일정은 바탕으로 쓰지 않는다(엄마는 새 일정 · 사람 접미 id · person 적음) · person 생략 새 일정엔 person 없음",
+    appaRec.kind === "applied" && !("person" in appaRec.record) && appaRec.record.id === ownerId && !!mamaOnAppa && mamaOnAppa.kind === "applied" && mamaOnAppa.record.person === "mama" && mamaOnAppa.record.id !== ownerId && mamaOnAppa.record.history.length === 1,
+    mamaOnAppa ? JSON.stringify({ id: mamaOnAppa.record.id, n: mamaOnAppa.record.history.length }) : "",
+  );
+  const nm = normalizeReviewSchedule(JSON.parse(JSON.stringify(mamaOnAppa && mamaOnAppa.kind === "applied" ? mamaOnAppa.record : {})));
+  add(A, "정규화 왕복 — person 유지 · id는 사람 규칙으로 다시 계산", !!nm && nm.person === "mama" && nm.id === reviewDocId("japanese", "ja-word:猫", "mama"), nm ? nm.id : "null");
+  add(
+    A,
+    "출처 — 주인 아닌 사람은 사람별 기록 출처만(일본어는 오늘의 일본어 N5 단어 · 엄마는 생활영어 문장) · 은우 영어·토익은 주인만",
+    reviewSourcesFor("japanese", "mama").length >= 1 && reviewSourcesFor("japanese", "mama").length < reviewSourcesFor("japanese", "appa").length && reviewSourcesFor("mom", "appa").length >= 1 && reviewSourcesFor("toeic", "mama").length === 0 && reviewSourcesFor("english", "appa").length === 0,
+    `ja mama ${reviewSourcesFor("japanese", "mama").length}/${reviewSourcesFor("japanese", "appa").length}`,
+  );
+  add(
+    A,
+    "사람 파라미터 — 없으면 주인 · 열린 영역(일본어·엄마)은 다른 사람 가능 · 토익·은우 영어의 다른 사람·모르는 값 400",
+    JSON.stringify(parseReviewPerson(null, "japanese")) === '{"ok":true,"person":"appa"}' && parseReviewPerson("eunwoo", "japanese").ok && parseReviewPerson("appa", "mom").ok && !parseReviewPerson("mama", "toeic").ok && !parseReviewPerson("appa", "english").ok && !parseReviewPerson("x", "mom").ok,
+  );
+  const srv2 = src("../lib/review-server.ts");
+  const rr = src("../app/api/review/[area]/route.ts") + src("../app/api/review/record/route.ts");
+  add(A, "큐·기록 — loadReviewQueue가 그 사람 일정만 · 라우트 둘이 ?person=을 읽고 응답 모양은 그대로(person 빼고)", /reviewPersonOf\(/.test(srv2) && (rr.match(/parseReviewPerson\(/g) ?? []).length >= 2, "");
+}
 
 console.log("");
 console.log("| 결과 | 영역 | 점검 항목 | 상세 |");

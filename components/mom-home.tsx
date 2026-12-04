@@ -6,11 +6,13 @@
  * - 오늘의 복습 카드(SPEC §23 — 레슨에서 말해 본 문장, 끝낸 다음 날부터)
  * - 진도 지도 → 1~52주 칸(가상 복습 주는 칸이 없다 — "복습 주"로만 말한다), 단계 경계마다 이름표
  * 교재 문장은 여기 없다 — 화면은 주·일·개수만 보여 준다.
+ * 사람별(SPEC §29-8 5): `view`(서버 prop)로 링크를 그 사람 경로로 만든다(areaHref). 진도는 페이지가 그 사람 기록으로 계산해 넘긴다.
  */
 import Link from "next/link";
 import MomImportButton from "@/components/mom-import-button";
 import ReviewTodayCard from "@/components/review-today-card";
 import { isMomVirtualWeek, MOM_REVIEW_WEEKS, type MomProgress, type MomTodayItem } from "@/lib/mom-plan";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 
 const MOM_TOTAL_WEEKS = 52;
 
@@ -27,7 +29,7 @@ function weekLabel(week: number): string {
   return isMomVirtualWeek(week) ? "복습 주" : `${week}주차`;
 }
 
-function TodayCard({ today }: { today: MomTodayItem }) {
+function TodayCard({ today, view }: { today: MomTodayItem; view: PersonView }) {
   if (today.kind === "lesson") {
     const { lesson, minutesHint } = today;
     return (
@@ -36,7 +38,7 @@ function TodayCard({ today }: { today: MomTodayItem }) {
         <p className="t-section-title">
           오늘의 레슨 · {weekLabel(lesson.week)} {lesson.day}일 · 약 {minutesHint}
         </p>
-        <Link href={`/mom/lesson/${lesson.id}`} className="u-btn u-btn-primary mt-4 w-full text-lg" style={{ minHeight: 56 }}>
+        <Link href={areaHref(view, `/mom/lesson/${lesson.id}`)} className="u-btn u-btn-primary mt-4 w-full text-lg" style={{ minHeight: 56 }}>
           시작하기
         </Link>
       </section>
@@ -48,7 +50,7 @@ function TodayCard({ today }: { today: MomTodayItem }) {
         <p className="t-caption text-ink-3">{isMomVirtualWeek(today.week) ? "복습 주 테스트" : MOM_REVIEW_WEEKS.includes(today.week) ? `${today.week}주차 · 복습 주 테스트` : `${today.week}주차 테스트`}</p>
         <p className="t-section-title mt-1">이번 주 테스트 · {today.size}문제</p>
         <p className="t-body mt-1 text-ink-2">이번 주 레슨을 다 했어요. 배운 문장을 말해 봐요.</p>
-        <Link href={`/mom/test/${today.week}`} className="u-btn u-btn-primary mt-4 w-full text-lg" style={{ minHeight: 56 }}>
+        <Link href={areaHref(view, `/mom/test/${today.week}`)} className="u-btn u-btn-primary mt-4 w-full text-lg" style={{ minHeight: 56 }}>
           테스트 보기
         </Link>
       </section>
@@ -117,27 +119,37 @@ function ProgressMap({ progress }: { progress: MomProgress }) {
   );
 }
 
-export default function MomHome({ today, progress, hasContent }: { today: MomTodayItem; progress: MomProgress; hasContent: boolean }) {
+export default function MomHome({
+  today,
+  progress,
+  hasContent,
+  view = ownerView("mom"),
+}: {
+  today: MomTodayItem;
+  progress: MomProgress;
+  hasContent: boolean;
+  view?: PersonView;
+}) {
   if (!hasContent) {
     return (
       <section className="u-card mt-6 p-5">
         <p className="t-section-title">아직 학습 자료가 없어요.</p>
         <p className="t-body mt-1 text-ink-2">받은 파일을 가져오면 시작돼요.</p>
         <div className="mt-4">
-          <MomImportButton />
+          <MomImportButton person={view.person} />
         </div>
       </section>
     );
   }
   return (
     <>
-      <TodayCard today={today} />
+      <TodayCard today={today} view={view} />
       <div className="mt-4">
-        <ReviewTodayCard area="mom" tone="adult" />
+        <ReviewTodayCard area="mom" tone="adult" view={view} />
       </div>
       <ProgressMap progress={progress} />
       <div className="mt-10 border-t border-line pt-4">
-        <MomImportButton label="📥 자료 다시 가져오기" />
+        <MomImportButton label="📥 자료 다시 가져오기" person={view.person} />
       </div>
     </>
   );

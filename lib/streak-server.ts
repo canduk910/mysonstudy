@@ -55,8 +55,8 @@ import {
   toeicStreakSessions,
   type ToeicQuizLabelNames,
 } from "@/lib/toeic-streak";
-import { isWorkoutRestLabel, workoutKeptDayLabels, workoutKeptDays, workoutStreakTodayLabel } from "@/lib/workout";
-import { reviewDays, reviewFullDays, reviewStreakSessions, reviewTodayLabel, type ReviewArea, type ReviewScheduleRecord } from "@/lib/review-schedule";
+import { isWorkoutRestLabel, workoutCyclesOf, workoutDoneDayLabels, workoutKeptDayLabels, workoutKeptDays, workoutStreakTodayLabel } from "@/lib/workout";
+import { REVIEW_AREA_OWNER, reviewDays, reviewFullDays, reviewPersonOf, reviewStreakSessions, reviewTodayLabel, type ReviewArea, type ReviewScheduleRecord } from "@/lib/review-schedule";
 import { APPA_BOTH_FROM, STREAK_V2_FROM, appaRepairHintOf, badgesOf, kstWeekDays, repairHintText, weekCells, type WeekCell } from "@/lib/streak-v2";
 import { buildRecentPerson, createRunTally, recentDays, type RunTally } from "@/lib/streak-recent";
 import { addDays, addRuns, isFullAttempt, isFullFrameDrill, isFullMomLessonRecord, isFullQuiz, isFullTalk } from "@/lib/streak-v2-sources";
@@ -68,6 +68,7 @@ import type { EnTalkSessionRecord } from "@/lib/en-talk-contract";
 import { EN_TALK_KIND_LABEL, enTalkFullRunsOn, enTalkOfPerson, enTalkProgressDays, enTalkStreakLabel, isFullEnTalkSession } from "@/lib/en-talk-streak";
 import type { MarketCourseId } from "@/lib/streak-market";
 import type { Person } from "@/lib/person-area";
+import { PERSONS, recordsOfPerson } from "@/lib/person-scope";
 
 /** 오늘(KST) 실제로 답한 세션만, 최신 먼저. */
 function todaysAnswered<T extends StreakSession>(sessions: T[], today: string): T[] {
@@ -99,10 +100,16 @@ const NEUTRAL_STREAK: PersonStreak = { info: { current: 0, doneToday: false, las
  * - `enTalkBySubscription` = 구독 id → replay 아닌 끝낸 회차의 KST 날짜(isFullEnTalkSession — 🔥와 같은 판정 함수). null = 모름.
  */
 export interface MarketDaySource {
-  days: Record<Exclude<MarketCourseId, "en-talk">, { person: Person; days: Set<string> | null }>;
+  /**
+   * `person`·`days` = 영역 주인의 한 판 날짜(§28 그대로). `byPerson` = 주인 아닌 사람의 한 판 날짜(§29-4 — 사람 경로가 열린 래퍼 코스만,
+   * 그 사람의 같은 종류 부분집합). byPerson에 없는 사람은 대상 밖(빈 집합).
+   */
+  days: Record<Exclude<MarketCourseId, "en-talk">, { person: Person; days: Set<string> | null; byPerson?: Partial<Record<Person, Set<string> | null>> }>;
   enTalkBySubscription: Map<string, Set<string>> | null;
-  /** 운동 코스 연속에서 건너뛸 날(부상 휴식 — 세지도 끊지도 않는다, §28-11 8·11). 모르면 null */
+  /** 운동 코스 연속에서 건너뛸 날(부상 휴식 — 세지도 끊지도 않는다, §28-11 8·11). 모르면 null — 영역 주인(아빠) */
   workoutSkipDays: Set<string> | null;
+  /** 주인 아닌 사람의 운동 코스 건너뛸 날(그 사람 부상 휴식) */
+  workoutSkipByPerson?: Partial<Record<Person, Set<string> | null>>;
 }
 
 /** 종류 맵 부분집합의 한 판 날짜(그날 개수 ≥ 1) */
@@ -119,7 +126,7 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
 /** /api/streak 응답 + 🛒 마켓 진도 입력(같은 읽기·같은 판정 한 번) */
 export async function computeStreakAssembly(store: StudyStore, today: string): Promise<{ body: StreakResponse; market: MarketDaySource }> {
 
-  const [vocab, jaVocab, jaKanji, workoutCycles, toeicQuizzes, toeicAttempts, talkSessions, toeicFrameDrills, reviewSchedules, momHasContent, momLessons, momTests, jaSpeakingAttempts, jaDailySessions, enTalkSessions] = await Promise.all([
+  const [vocab, jaVocab, jaKanji, workoutCyclesAll, toeicQuizzes, toeicAttempts, talkSessions, toeicFrameDrills, reviewSchedules, momHasContent, momLessonsAll, momTestsAll, jaSpeakingAttempts, jaDailySessions, enTalkSessions] = await Promise.all([
     store.listAllVocabQuizzes(),
     store.listAllJaQuizzes(),
     store.listJaKanjiQuizzes(),
@@ -182,6 +189,34 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       return null;
     }),
   ]);
+  // ── 사람별 기록(SPEC §29-8) — 아래 기존 판정은 **영역 주인의 기록만** 본다(person 없는 기록 = 주인 → 지금 데이터에서 HEAD와 바이트 동일).
+  // 주인 아닌 사람의 기록은 그 사람 트랙에 종류를 **덧붙인다**(그 사람 기록이 있을 때만 — 없으면 종류 자체를 만들지 않는다).
+  const workoutCycles = workoutCyclesAll ? workoutCyclesOf(workoutCyclesAll, "appa") : null;
+  const momLessons = momLessonsAll ? recordsOfPerson(momLessonsAll, "mom", "mama") : null;
+  const momTests = momTestsAll ? recordsOfPerson(momTestsAll, "mom", "mama") : null;
+  const jaDailyAll = jaDailySessions ?? [];
+  /** 영역 주인이 아닌 사람의 영역 기록(오늘의 일본어·생활영어·운동·그 영역 복습) — 주인 칸은 비운다(주인 기록은 기존 판정이 센다) */
+  const extrasOf = (p: Person) => {
+    const cycles = p === "appa" ? [] : workoutCyclesOf(workoutCyclesAll ?? [], p);
+    let gymDone = new Map<string, string>();
+    try {
+      gymDone = workoutDoneDayLabels(cycles, today);
+    } catch (err) {
+      console.error(`[streak] ${p} 운동 한 판 판정 실패 — 그것만 빼고 계산한다`, err);
+    }
+    return {
+      daily: p === "appa" ? [] : recordsOfPerson(jaDailyAll, "ja-daily", p),
+      jaReviews: p === "appa" ? [] : (reviewSchedules ?? []).filter((r) => r.area === "japanese" && reviewPersonOf(r) === p),
+      lessons: p === "mama" ? [] : recordsOfPerson(momLessonsAll ?? [], "mom", p),
+      tests: p === "mama" ? [] : recordsOfPerson(momTestsAll ?? [], "mom", p),
+      momReviews: p === "mama" ? [] : (reviewSchedules ?? []).filter((r) => r.area === "mom" && reviewPersonOf(r) === p),
+      cycles,
+      gymDone,
+    };
+  };
+  type PersonExtras = ReturnType<typeof extrasOf>;
+  const extras = Object.fromEntries(PERSONS.map((p) => [p, extrasOf(p)])) as Record<Person, PersonExtras>;
+  const hasExtras = (x: PersonExtras) => x.daily.length > 0 || x.jaReviews.length > 0 || x.lessons.length > 0 || x.tests.length > 0 || x.momReviews.length > 0 || x.gymDone.size > 0;
   // 🗽 사람별 영어회화 회차(replay 포함 — 한 판 판정은 isFullEnTalkSession 하나)
   const enTalkAll = enTalkSessions ?? [];
   const enTalkKnown = enTalkSessions !== null;
@@ -191,10 +226,40 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
   /** 영어회화 한 판 — tally 한 자리(종류 `영어회화`). 기록이 없으면 그 종류는 빈 맵이라 설명·판정이 그대로다 */
   const addEnTalk = (tally: RunTally, recs: readonly EnTalkSessionRecord[]) =>
     tally.add(EN_TALK_KIND_LABEL, (m) => addRuns(m, recs.filter(isFullEnTalkSession).map((r) => r.startedAt)), (m) => addRuns(m, recs.filter((r) => !isFullEnTalkSession(r)).map((r) => r.startedAt)));
+  /**
+   * 주인 아닌 사람의 영역 기록을 그 사람 tally 끝에 덧붙인다(§29-3·§29-8 6·7) — 기록이 있는 종류만(빈 종류를 만들지 않아 지금 데이터의 설명이 그대로다).
+   * 운동은 실제로 운동한 날만(세트 기록·재측정 — workoutDoneDayLabels). 종류별 합 = runs 불변식은 tally가 지킨다.
+   */
+  const addExtras = (tally: RunTally, x: PersonExtras) => {
+    if (x.daily.length > 0) tally.add("오늘의 일본어", (m) => addRuns(m, x.daily.filter(isFullJaDailySession).map((r) => r.startedAt)), (m) => addRuns(m, x.daily.filter((r) => !isFullJaDailySession(r)).map((r) => r.startedAt)));
+    if (x.jaReviews.length > 0) addReview(tally, "일본어 복습", x.jaReviews);
+    if (x.lessons.length > 0) tally.add("레슨", (m) => addRuns(m, x.lessons.filter(isFullMomLessonRecord).map((l) => l.startedAt)), (m) => addRuns(m, x.lessons.filter((l) => !isFullMomLessonRecord(l)).map((l) => l.startedAt)));
+    if (x.tests.length > 0) tally.add("주간 테스트", (m) => addRuns(m, x.tests.filter(isFullMomTest).map((t) => t.startedAt)), (m) => addRuns(m, x.tests.filter((t) => !isFullMomTest(t)).map((t) => t.startedAt)));
+    if (x.momReviews.length > 0) addReview(tally, "생활영어 복습", x.momReviews);
+    if (x.gymDone.size > 0) tally.add("운동", (m) => addDays(m, [...x.gymDone.keys()]));
+  };
+  /** 덧붙인 기록 중 오늘 가장 늦게 끝낸 것의 라벨(그 트랙에 오늘 다른 라벨이 없을 때만 쓴다) */
+  const extrasTodayLabel = (x: PersonExtras): string | null => {
+    const daily = jaDailyFullRunsOn(x.daily, today)[0];
+    const sameDay = <T extends { startedAt: string }>(xs: readonly T[]) =>
+      xs.filter((r) => kstDateString(r.startedAt) === today).sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0))[0];
+    const lesson = sameDay(x.lessons.filter(isFullMomLessonRecord));
+    const test = sameDay(x.tests.filter(isFullMomTest));
+    const cands: { at: string; label: string }[] = [];
+    if (daily) cands.push({ at: daily.startedAt, label: jaDailyStreakLabel(daily) }); // 이미 "오늘의 일본어 · Day n"(접두 중복 금지)
+    if (lesson) cands.push({ at: lesson.startedAt, label: "생활영어 · 레슨" });
+    if (test) cands.push({ at: test.startedAt, label: `생활영어 · 주간 테스트 · ${momStreakWeekKo(test.week)}` });
+    cands.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+    if (cands[0]) return cands[0].label;
+    const gym = x.gymDone.get(today);
+    if (gym) return `운동 · ${gym}`;
+    return null;
+  };
   /** 오늘 가장 늦게 시작한 영어회화 한 판 */
   const talkToday = (recs: readonly EnTalkSessionRecord[]) => enTalkFullRunsOn(recs, today)[0];
   // 영역별로 가른다(트랙 분리 — 은우 영어 복습은 은우 트랙, 일본어 복습은 일본어 트랙, 토익 복습은 영어 트랙)
-  const reviewsOf = (area: ReviewArea) => (reviewSchedules ?? []).filter((r) => r.area === area);
+  // 영역 주인의 복습만(§29-8 4 — 다른 사람 복습은 extras가 그 사람 트랙에)
+  const reviewsOf = (area: ReviewArea) => (reviewSchedules ?? []).filter((r) => r.area === area && reviewPersonOf(r) === REVIEW_AREA_OWNER[area]);
   /** 복습 한 판 — 그날 +1. 복습은 했지만 한 판이 아닌 날은 "시작만 한 것"(§17-12) */
   const addReview = (tally: RunTally, label: string, schedules: readonly ReviewScheduleRecord[]) => {
     const full = reviewFullDays(schedules);
@@ -227,7 +292,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
   // 🎙️ 말하기 모의고사(§15-11-2) — 녹음된 문항 = 답한 문항(못 읽었으면 jaSpeak = [] — 그것만 빼고)
   const jaSpeak = jaSpeakingAttempts ?? [];
   // 🗓️ 오늘의 일본어 회차(ja-daily 설계 §7) — 끝낸 회차(replay 포함). 못 읽었으면 jaDaily = []
-  const jaDaily = jaDailySessions ?? [];
+  const jaDaily = recordsOfPerson(jaDailyAll, "ja-daily", "appa"); // 영역 주인(아빠) 회차만 — 다른 사람 회차는 extras(§29-8)
   const jaSessions: StreakSession[] = [...jaVocab, ...jaKanji, ...reviewStreakSessions(reviewsOf("japanese")), ...jaSpeakingStreakSessions(jaSpeak), ...jaDailyStreakSessions(jaDaily)];
   const appa: PersonStreak = { info: computeStreak(jaSessions, today), todayLabel: null };
   const aVocab = todaysAnswered(jaVocab, today)[0];
@@ -311,6 +376,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
 
   // 오늘의 복습 라벨(§23-9) — 그 트랙에 오늘 다른 기록이 없을 때만 `오늘의 복습 · n개`(다른 기록이 있으면 그 라벨이 먼저)
   if (eunwoo.todayLabel === null) eunwoo.todayLabel = reviewTodayLabel(reviewsOf("english"), today);
+  if (eunwoo.todayLabel === null) eunwoo.todayLabel = extrasTodayLabel(extras.eunwoo);
   if (appa.todayLabel === null) appa.todayLabel = reviewTodayLabel(reviewsOf("japanese"), today);
   if (appaEnglish !== NEUTRAL_STREAK && appaEnglish.todayLabel === null) appaEnglish.todayLabel = reviewTodayLabel(reviewsOf("toeic"), today);
 
@@ -335,6 +401,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
   if (atToday && (appaLanguage.todayLabel === null || [jaLatestToday, enLatestToday].every((t) => t === null || atToday.startedAt > t))) {
     appaLanguage.todayLabel = enTalkStreakLabel(atToday);
   }
+  if (appaLanguage.todayLabel === null) appaLanguage.todayLabel = extrasTodayLabel(extras.appa);
 
   // ── 👩 엄마(엄마 설계 §7): legacy 없음(새 영역), runs = 완료 레슨 + 완료 테스트 + mom 복습 한 판 ──
   // 블록이 하나도 없으면(영역을 아직 안 열었음) 엄마는 null — 헤드라인·보드에서 칸이 나타나지 않는다.
@@ -346,7 +413,8 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
   const momAreaKnown = momHasContent !== null && momLessons !== null && momTests !== null;
   const momArea = momHasContent === true && momLessons !== null && momTests !== null;
   // §28-4: 블록이 없어도(또는 엄마 자료 읽기가 실패해도) 영어회화 회차가 있으면 엄마 트랙이 생긴다
-  if (momArea || mTalk.length > 0) {
+  // §29-8 6: 그 사람 기록(오늘의 일본어·운동·일본어 복습)이 있어도 생긴다 — OR로 덧붙이기만
+  if (momArea || mTalk.length > 0 || hasExtras(extras.mama)) {
     try {
       const lessons = momArea ? momLessons : [];
       const tests = momArea ? momTests : [];
@@ -358,6 +426,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
         addReview(momTally, "복습", reviewsOf("mom"));
       }
       addEnTalk(momTally, mTalk);
+      addExtras(momTally, extras.mama);
       momT = { legacyDays: new Set<string>(), runs: momTally.runs };
       // 라벨 = 오늘 끝낸 레슨·테스트 중 가장 늦게 시작한 것(같은 시각이면 레슨), 둘 다 없으면 오늘의 복습
       const weekKo = momStreakWeekKo; // 실제 복습 주(8·16·…)·가상 복습 주 → "복습 주"
@@ -380,6 +449,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       } else {
         momLabel = momArea ? reviewTodayLabel(reviewsOf("mom"), today) : null;
       }
+      if (momLabel === null) momLabel = extrasTodayLabel(extras.mama);
     } catch (err) {
       console.error("[streak] 엄마 트랙 계산 실패 — 엄마만 뺀다", err);
       momT = null;
@@ -397,6 +467,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
     eunwooTally.add("자유대화", (m) => addRuns(m, talks.filter(isFullTalk).map((t) => t.startedAt)), (m) => addRuns(m, talks.filter((t) => !isFullTalk(t)).map((t) => t.startedAt)));
     addReview(eunwooTally, "복습", reviewsOf("english"));
     addEnTalk(eunwooTally, eTalk);
+    addExtras(eunwooTally, extras.eunwoo);
     const eunwooT: TrackInput = {
       legacyDays: streakDays([...vocab, ...talkStreakSessions(talks), ...reviewStreakSessions(reviewsOf("english"))]),
       runs: eunwooTally.runs,
@@ -442,6 +513,13 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       aTalkFailed = true;
       langFailed = true;
       console.error("[streak] v2 영어회화 판정 실패 — 그것만 빼고 계산한다", err);
+    }
+    // 아빠의 생활영어 레슨·주간 테스트·복습(§29-3) — 📚 어학 트랙에(아빠 규칙 그대로 — 어학 + 운동 둘 다)
+    try {
+      addExtras(langTally, extras.appa);
+    } catch (err) {
+      langFailed = true;
+      console.error("[streak] v2 아빠 생활영어 판정 실패 — 그것만 빼고 계산한다", err);
     }
     const langT: TrackInput = { legacyDays: langDays, runs: langTally.runs };
     let gymDays: string[] = [];
@@ -548,7 +626,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       gymLabelsShared = workoutCycles && p.gymKnown ? gymLabels : null;
       const momRow = (momP: PersonV2 | null) =>
         momP && momT
-          ? buildRecentPerson({ who: "mom", person: momP, today, repairHint: repairHintText(momP.info), tracks: [{ key: "study", ...momT, tally: momTally, known: reviewsKnown && enTalkKnown && momAreaKnown }] })
+          ? buildRecentPerson({ who: "mom", person: momP, today, repairHint: repairHintText(momP.info), tracks: [{ key: "study", ...momT, tally: momTally, known: reviewsKnown && enTalkKnown && momAreaKnown && jaDailySessions !== null && workoutCyclesAll !== null }] })
           : null;
       body.recent = {
         days: recentDays(today),
@@ -558,7 +636,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
             person: p.eunwooP,
             today,
             repairHint: repairHintText(p.eunwooP.info),
-            tracks: [{ key: "study", ...p.eunwooT, tally: p.eunwooTally, known: talkSessions !== null && reviewsKnown && enTalkKnown }],
+            tracks: [{ key: "study", ...p.eunwooT, tally: p.eunwooTally, known: talkSessions !== null && reviewsKnown && enTalkKnown && jaDailySessions !== null && workoutCyclesAll !== null && momLessonsAll !== null && momTestsAll !== null }],
           }),
           appa: buildRecentPerson({
             who: "appa",
@@ -570,7 +648,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
                 key: "lang",
                 ...p.langT,
                 tally: p.langTally,
-                known: !p.langFailed && !enFailed && reviewsKnown && jaSpeakingAttempts !== null && jaDailySessions !== null && toeicQuizzes !== null && toeicAttempts !== null && toeicFrameDrills !== null && enTalkKnown,
+                known: !p.langFailed && !enFailed && reviewsKnown && jaSpeakingAttempts !== null && jaDailySessions !== null && toeicQuizzes !== null && toeicAttempts !== null && toeicFrameDrills !== null && enTalkKnown && momLessonsAll !== null && momTestsAll !== null,
               },
               { key: "gym", ...p.gymT, gymLabels, known: p.gymKnown },
             ],
@@ -584,15 +662,17 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
   }
 
   // ── 🛒 마켓 진도 입력(§28-1·§28-11 7) — 위 판정의 tally kinds 부분집합 + 그 종류 known만(추가 읽기·재판정 없음) ──
+  const emptyMarketDays = (): MarketDaySource["days"] => ({
+    "ja-daily": { person: "appa", days: null, byPerson: { mama: null, eunwoo: null } },
+    "mom-english": { person: "mama", days: null, byPerson: { appa: null, eunwoo: null } },
+    workout: { person: "appa", days: null, byPerson: { mama: null, eunwoo: null } },
+    "eunwoo-english": { person: "eunwoo", days: null },
+  });
   const market: MarketDaySource = {
-    days: {
-      "ja-daily": { person: "appa", days: null },
-      "mom-english": { person: "mama", days: null },
-      workout: { person: "appa", days: null },
-      "eunwoo-english": { person: "eunwoo", days: null },
-    },
+    days: emptyMarketDays(),
     enTalkBySubscription: null,
     workoutSkipDays: null,
+    workoutSkipByPerson: { mama: null, eunwoo: null },
   };
   if (v2) {
     try {
@@ -609,11 +689,31 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       if (enTalkKnown) market.enTalkBySubscription = enTalkProgressDays(enTalkAll);
       // 은우 영어 = {단어장 시험, 자유대화, 복습} — 영어회화는 자기 코스라 뺀다
       if (talkSessions !== null && reviewsKnown) market.days["eunwoo-english"].days = kindDays(p.eunwooTally.kinds, ["단어장 시험", "자유대화", "복습"]);
+      // ── 주인 아닌 사람(§29-4) — 그 사람 기록에서 같은 종류 부분집합(덧붙인 종류와 같은 판정 함수) ──
+      const runDays = <T extends { startedAt: string }>(recs: readonly T[], full: (r: T) => boolean) => {
+        const m = new Map<string, number>();
+        addRuns(m, recs.filter(full).map((r) => r.startedAt));
+        return new Set([...m].filter(([, n]) => n >= 1).map(([d]) => d));
+      };
+      for (const who of ["mama", "eunwoo"] as const) {
+        const x = extras[who];
+        if (jaDailySessions !== null) market.days["ja-daily"].byPerson![who] = runDays(x.daily, isFullJaDailySession);
+        if (workoutCyclesAll !== null) {
+          const labels = workoutKeptDayLabels(x.cycles, today);
+          market.days.workout.byPerson![who] = new Set([...labels].filter(([, l]) => l !== "부상 휴식").map(([d]) => d));
+          market.workoutSkipByPerson![who] = new Set([...labels].filter(([, l]) => l === "부상 휴식").map(([d]) => d));
+        }
+      }
+      for (const who of ["appa", "eunwoo"] as const) {
+        const x = extras[who];
+        if (momLessonsAll !== null && momTestsAll !== null) market.days["mom-english"].byPerson![who] = new Set([...runDays(x.lessons, isFullMomLessonRecord), ...runDays(x.tests, isFullMomTest)]);
+      }
     } catch (err) {
       console.error("[streak] 마켓 진도 입력 실패 — 마켓은 모름(known:false)으로 보낸다", err);
-      market.days = { "ja-daily": { person: "appa", days: null }, "mom-english": { person: "mama", days: null }, workout: { person: "appa", days: null }, "eunwoo-english": { person: "eunwoo", days: null } };
+      market.days = emptyMarketDays();
       market.enTalkBySubscription = null;
       market.workoutSkipDays = null;
+      market.workoutSkipByPerson = { mama: null, eunwoo: null };
     }
   }
   return { body, market };

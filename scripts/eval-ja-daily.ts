@@ -516,7 +516,8 @@ void (async () => {
   add(A, "라벨 `오늘의 일본어 · Day n`", jaDailyStreakLabel({ n: 7 }) === "오늘의 일본어 · Day 7");
   const ss = src("../lib/streak-server.ts");
   add(A, "streak-server 배선 — 일본어 세션·v2 한 판·라벨·읽기 실패 격리", /\.\.\.jaDailyStreakSessions\(jaDaily\)\];/.test(ss) && /addRuns\(m, jaDaily\.filter\(isFullJaDailySession\)\.map\(\(r\) => r\.startedAt\)\)/.test(ss) && /jaDailyStreakLabel\(aDaily\)/.test(ss) && /store\.listJaDailySessions\(\)\.catch\(/.test(ss));
-  add(A, "은우·토익 트랙에 섞이지 않는다", !/eunwooT[\s\S]{0,400}jaDaily/.test(ss) && !/toeicStreakSessions\([^)]*jaDaily/.test(ss) && !/computeStreak\(\[\.\.\.vocab[^\]]*jaDaily/.test(ss));
+  // 사람별 기록(§29-8) — 은우 tally에는 은우 자기 회차만(extras.eunwoo) 붙고, 아빠 회차 변수(jaDaily)는 어느 은우 줄에도 없다(행동 점검은 eval:streak "사람별")
+  add(A, "은우·토익 트랙에 섞이지 않는다", !/eunwooT(?:ally)?\b[^\n]*\bjaDaily\b/.test(ss) && /addExtras\(eunwooTally, extras\.eunwoo\)/.test(ss) && /const jaDaily = recordsOfPerson\(jaDailyAll, "ja-daily", "appa"\)/.test(ss) && !/toeicStreakSessions\([^)]*jaDaily/.test(ss) && !/computeStreak\(\[\.\.\.vocab[^\]]*jaDaily/.test(ss));
 }
 
 // ---------------------------------------------------------------------------
@@ -644,6 +645,18 @@ function report() {
   const kw = codeOnly("../components/ja-daily-kaiwa.tsx");
   const shd = codeOnly("../components/use-ja-daily-shadow.tsx");
   add(A, "따라 말하기는 한 곳(use-ja-daily-shadow) — 회화·요령 대본이 같이 쓰고 각자 큐를 만들지 않는다", /useJaDailyShadow\(repeat\)/.test(kw) && /useJaDailyShadow\(repeat\)/.test(ex) && !/speakQueue|bindMediaSession/.test(kw) && !/speakQueue|bindMediaSession/.test(codeOnly("../components/ja-daily-exam.tsx")) && /buildJaDailyShadowItems\(target\.lines, repeat, from\)/.test(shd) && /pauseAllMedia\(\);\s*unlockSpeechPlayback\(\);/.test(shd));
+  // 사람별 기록(SPEC §29-1·§29-8 3) — 진도·replay·같은 id 판정은 그 사람 기록만
+  {
+    const mixed = [rec(1), rec(2), { ...rec(1), id: "m1", person: "mama" as const }];
+    add(A, "사람별: person 없는 기록 = 아빠 — 아빠 진도 3 · 엄마 진도는 엄마 기록만(2) · 은우는 1부터", decideJaDailySave({ id: "a3", n: 3, replay: false }, mixed).kind === "ok" && JSON.stringify(decideJaDailySave({ id: "m3", n: 3, replay: false }, mixed, "mama")) === JSON.stringify({ kind: "ahead", next: 2 }) && JSON.stringify(decideJaDailySave({ id: "e2", n: 2, replay: false }, mixed, "eunwoo")) === JSON.stringify({ kind: "ahead", next: 1 }));
+    add(A, "사람별: replay는 그 사람이 끝낸 회차만 — 은우는 아빠가 끝낸 2를 replay 못 한다", decideJaDailySave({ id: "e-re2", n: 2, replay: true }, mixed, "eunwoo").kind === "replay_not_done" && decideJaDailySave({ id: "m-re1", n: 1, replay: true }, mixed, "mama").kind === "ok");
+    add(A, "사람별: 같은 id가 다른 사람 기록이면 conflict(남의 기록을 reused로 돌려주지 않는다) · 자기 기록은 person 키를 빼고 비교해 reused", decideJaDailySave({ id: "r2", n: 2, replay: false }, mixed, "mama").kind === "conflict" && decideJaDailySave({ ...rec(1), id: "m1" }, mixed, "mama").kind === "reused");
+    add(A, "사람별: 저장 본문에 person을 받지 않는다(strict — 사람은 ?person= 쿼리로만)", !jaDailySessionSaveSchema.safeParse({ ...rec(1), person: "mama" }).success);
+    const rt = codeOnly("../app/api/japanese/daily/route.ts") + codeOnly("../app/api/japanese/daily/sessions/route.ts") + codeOnly("../app/api/japanese/daily/session/[n]/route.ts");
+    add(A, "사람별: 영역 API 셋이 resolveRequestPerson으로 사람을 읽고 recordsOfPerson으로 거른다 · 저장은 person을 찍는다", (rt.match(/resolveRequestPerson\(req, "ja-daily"\)/g) ?? []).length >= 3 && /recordsOfPerson\(/.test(rt) && /\{ \.\.\.parsed\.data, person/.test(rt));
+    const home = codeOnly("../components/ja-daily-home.tsx") + codeOnly("../components/ja-daily-session-view.tsx");
+    add(A, "사람별: 홈·회차 화면은 영역 API를 personFetch로만 · 링크는 areaHref", /personFetch\(/.test(home) && !/[^n]fetch\(\s*[`"']\/api\/(japanese\/daily|review)/.test(home) && /areaHref\(/.test(home));
+  }
   const it = (ja: string) => ({ ja, tokens: [{ surface: ja, reading: null }], ko: `뜻${ja}` });
   const fl = flattenJaDailyTipDrills([{ items: [it("あ"), it("い")] }, { items: [it("う")] }, { items: [it("え"), it("お"), it("か")] }]);
   add(A, "요령 대본 평탄화 — 묶음을 넘어 전체 순서 · offsets = 묶음 첫 문장의 전체 index(강조와 큐 line이 같은 기준)", fl.lines.map((x) => x.ja).join("") === "あいうえおか" && JSON.stringify(fl.offsets) === "[0,2,3]" && fl.lines[5].ko === "뜻か" && flattenJaDailyTipDrills([]).lines.length === 0);

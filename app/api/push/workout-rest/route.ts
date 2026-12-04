@@ -10,6 +10,7 @@
  * seq(QA 1 P2-A): 화면 요청 순번(시각 기반 단조 증가). 저장된 순번 이하인 요청은 쓰지 않고 200 `{ ok: true, stale: true }` —
  *   keepalive 숨김 예약이 보임 취소보다 늦게 도착해도 화면을 보는 중에 알림이 살아나지 않는다.
  * 공통: 400 `invalid_input`(+messageKo) · 500 `save_failed` · 501 `not_configured`.
+ * `?person=`(SPEC §29-8 8): 세션 화면의 사람(없으면 운동 주인 아빠, 틀리면 400) — 문서 id·태스크·발송 대상은 그 사람의 알림 사람(엄마 = mom).
  * 이 알림은 본인이 시작한 타이머라 가족 알림의 조용한 시간·하루 상한·콕 셈과 무관하다(§17-11 예외).
  */
 
@@ -22,10 +23,11 @@ import {
   isRestAlertSeqPlausible,
   parseRestAlertRequest,
   planRestAlerts,
-  WORKOUT_REST_ALERT_PERSON,
+  restAlertPushPerson,
   type WorkoutRestAlertRecord,
 } from "@/lib/workout-rest-alert";
 import { createRestAlertTask, restAlertConfig } from "@/lib/workout-rest-tasks";
+import { resolveRequestPerson } from "@/lib/person-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,6 +44,9 @@ export async function GET() {
 export async function POST(req: Request) {
   const cfg = restAlertConfig();
   if (!cfg) return notConfigured();
+  const who = resolveRequestPerson(req, "workout");
+  if (!who.ok) return who.response;
+  const alertPerson = restAlertPushPerson(who.person);
   let raw: unknown;
   try {
     raw = await req.json();
@@ -60,7 +65,7 @@ export async function POST(req: Request) {
 
   if (req1.op === "cancel") {
     try {
-      const r = await store.updateWorkoutRestAlert(WORKOUT_REST_ALERT_PERSON, (cur) => {
+      const r = await store.updateWorkoutRestAlert(alertPerson, (cur) => {
         const next = decideRestCancel(cur, nowIso, req1.seq);
         return { next, result: next === null ? ("stale" as const) : cur !== null && !cur.cancelled };
       });
@@ -75,7 +80,7 @@ export async function POST(req: Request) {
   const endsAtMs = now + req1.remainingMs;
   let rec: WorkoutRestAlertRecord | null;
   try {
-    rec = await store.updateWorkoutRestAlert(WORKOUT_REST_ALERT_PERSON, (cur) => {
+    rec = await store.updateWorkoutRestAlert(alertPerson, (cur) => {
       const next = decideRestSchedule(cur, { endsAtMs, label: req1.label, setNo: req1.setNo, token: randomUUID(), nowIso, seq: req1.seq });
       return { next, result: next };
     });
@@ -87,7 +92,7 @@ export async function POST(req: Request) {
   const saved = rec;
   const plans = planRestAlerts(endsAtMs, now);
   const results = await Promise.allSettled(
-    plans.map((p) => createRestAlertTask(cfg, { person: WORKOUT_REST_ALERT_PERSON, token: saved.token, rev: saved.rev, kind: p.kind, at: p.at })),
+    plans.map((p) => createRestAlertTask(cfg, { person: alertPerson, token: saved.token, rev: saved.rev, kind: p.kind, at: p.at })),
   );
   const scheduled = results.filter((r) => r.status === "fulfilled").length;
   for (const r of results) {

@@ -17,10 +17,14 @@
  * 새 출처(영역·종류)를 더할 때: `REVIEW_KINDS`·`REVIEW_KIND_AREA`·`REVIEW_KIND_LABEL_KO`에 한 줄씩 + 서버 등록부
  * (lib/review-server.ts `REVIEW_SOURCES`)에 한 줄. 엔진 규칙은 종류를 모른다.
  *
- * ⚠️ 클라이언트·eval 안전: 런타임 import는 ./kst뿐.
+ * 사람별(SPEC §29-8 4): 일정 레코드에 `person?`이 붙는다(없으면 영역 주인 — `REVIEW_AREA_OWNER`). 문서 id는 주인이면 옛 id
+ * `reviewDocId(area, itemKey)` 그대로, 다른 사람이면 `reviewDocId(area, itemKey, person)`(사람 접미) — 주인 기존 복습 기록은 불변이다.
+ *
+ * ⚠️ 클라이언트·eval 안전: 런타임 import는 ./kst·./person-scope(import 0)뿐.
  */
 
 import { diffDateStrings, shiftDateString } from "./kst";
+import { isPerson, type Person } from "./person-scope";
 
 // ---------------------------------------------------------------------------
 // 상수 — 한 곳에서만 정의한다(나중에 바꿀 수 있게)
@@ -66,6 +70,19 @@ export const REVIEW_KIND_LABEL_KO: Readonly<Record<ReviewKind, string>> = {
   "mom-sentence": "엄마 문장",
   "ja-n5-word": "N5 단어",
 };
+
+/** 영역 주인 — 일정 레코드에 person이 없으면 이 사람 것(SPEC §29-1·§29-8 4) */
+export const REVIEW_AREA_OWNER: Readonly<Record<ReviewArea, Person>> = {
+  english: "eunwoo",
+  japanese: "appa",
+  toeic: "appa",
+  mom: "mama",
+};
+
+/** 일정 레코드의 사람 — 없으면 영역 주인 */
+export function reviewPersonOf(rec: { area: ReviewArea; person?: Person }): Person {
+  return rec.person ?? REVIEW_AREA_OWNER[rec.area];
+}
 
 /** 영역 → 화면 경로(러너) */
 export const REVIEW_AREA_PATH: Readonly<Record<ReviewArea, string>> = {
@@ -145,12 +162,14 @@ function fnv1a32(s: string, seed: number): number {
  * 일정 문서 id = `{영역}-{종류}-{해시16}`. 원본 키에 `/`·공백·일본어가 들어가도 Firestore 문서 id로 안전하다
  * (항목 키 원문은 문서 안 `itemKey`에 그대로 둔다). 같은 항목 키 = 같은 id(멱등 갱신의 근거).
  */
-export function reviewDocId(area: ReviewArea, itemKey: string): string {
+export function reviewDocId(area: ReviewArea, itemKey: string, person?: Person): string {
   const p = parseReviewItemKey(itemKey);
   const kind = p ? p.kind : "x";
   const a = fnv1a32(itemKey, 0x811c9dc5).toString(16).padStart(8, "0");
   const b = fnv1a32(itemKey, 0x01000193 ^ 0x5bd1e995).toString(16).padStart(8, "0");
-  return `${area}-${kind}-${a}${b}`;
+  // 사람 접미 — 주인(또는 생략)은 옛 id 그대로(§29-8 4). 접미는 `-p-{사람}`이라 옛 id(해시 16자로 끝남)와 겹치지 않는다
+  const suffix = person !== undefined && person !== REVIEW_AREA_OWNER[area] ? `-p-${person}` : "";
+  return `${area}-${kind}-${a}${b}${suffix}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -170,8 +189,10 @@ export interface ReviewHistoryEntry {
 }
 
 export interface ReviewScheduleRecord {
-  /** reviewDocId(area, itemKey) */
+  /** reviewDocId(area, itemKey, person) — 주인은 옛 id */
   id: string;
+  /** 누구의 일정인가(§29-8 4) — 없으면 영역 주인. 정규화가 올바른 값만 지킨다 */
+  person?: Person;
   area: ReviewArea;
   kind: ReviewKind;
   /** `{종류}:{원본 키}` */
@@ -222,8 +243,12 @@ export function normalizeReviewSchedule(raw: unknown): ReviewScheduleRecord | nu
         .slice(-REVIEW_HISTORY_MAX)
     : [];
   const createdAt = typeof r.createdAt === "string" ? r.createdAt : "";
+  // 사람(§29-8 4): 없으면 주인(필드를 만들지 않는다), 올바른 값이면 그대로, 모르는 값이면 깨진 일정(null — 주인으로 접지 않는다)
+  if (Object.prototype.hasOwnProperty.call(r, "person") && r.person !== undefined && !isPerson(r.person)) return null;
+  const person = isPerson(r.person) ? r.person : undefined;
   return {
-    id: reviewDocId(r.area, r.itemKey as string),
+    id: reviewDocId(r.area, r.itemKey as string, person),
+    ...(person !== undefined ? { person } : {}),
     area: r.area,
     kind: p.kind,
     itemKey: r.itemKey as string,
@@ -298,6 +323,8 @@ export interface DecideReviewInput {
   /** 오늘 KST 일자 — 라우트가 한 번만 읽는다 */
   todayKst: string;
   nowIso: string;
+  /** 누구의 복습인가(§29-8 4) — 생략 = 영역 주인(옛 호출). 새 일정에는 사람을 적는다 */
+  person?: Person;
 }
 
 export type DecideReviewResult =
@@ -316,10 +343,13 @@ export function decideReview(prev: ReviewScheduleRecord | null, input: DecideRev
   if (!isReviewHintLevel(input.outcome.hintLevel) || !isReviewJudge(input.outcome.judge)) throw new RangeError("review: 결과 형식이 아니에요");
   // 넘겨받은 일정이 다른 항목·영역의 것이면 쓰지 않는다(새 항목으로 — QA common_review_1 F). 저장소가 같은 id로 찾았어도 키가 다르면 해시 충돌이다
   const norm = prev ? normalizeReviewSchedule(prev) : null;
-  const base = norm && norm.itemKey === input.itemKey && norm.area === input.area ? norm : null;
+  const person = input.person ?? REVIEW_AREA_OWNER[input.area];
+  // 다른 사람의 일정이면 쓰지 않는다(id 규칙이 갈라 두지만 — 저장소가 잘못 찾아도 남의 간격을 바꾸지 않게)
+  const base = norm && norm.itemKey === input.itemKey && norm.area === input.area && reviewPersonOf(norm) === person ? norm : null;
   if (base && base.lastReviewedOn === input.todayKst) return { kind: "already_today", record: base };
-  const cur = base ?? {
-    id: reviewDocId(input.area, input.itemKey),
+  const cur: ReviewScheduleRecord = base ?? {
+    id: reviewDocId(input.area, input.itemKey, input.person),
+    ...(input.person !== undefined ? { person: input.person } : {}),
     area: input.area,
     kind: p.kind,
     itemKey: input.itemKey,

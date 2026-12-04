@@ -64,9 +64,12 @@
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { PUSH_PERSON_STORAGE_KEY } from "@/lib/push-contract";
+import { personFetch } from "@/lib/person-fetch";
+import { AREA_OWNER, personStorageKey, type Person } from "@/lib/person-scope";
+import { PERSON_LABEL_KO } from "@/lib/person-area";
 import { lockBodyScroll } from "@/lib/scroll-lock";
 import { createLockscreenTimer, readLockscreenPref, writeLockscreenPref, type LockscreenTimer } from "@/lib/workout-lockscreen";
-import { nextRestAlertSeq, restAlertLabel, restAlertVisibilityAction, restNowPlayingText, type RestAlertRequest } from "@/lib/workout-rest-alert";
+import { nextRestAlertSeq, restAlertLabel, restAlertPushPerson, restAlertVisibilityAction, restNowPlayingText, type RestAlertRequest } from "@/lib/workout-rest-alert";
 import { prefetchSpeech, speakQueue, unlockSpeechPlayback } from "@/lib/speech";
 import {
   restFollowsSessionStep,
@@ -182,9 +185,15 @@ export interface SavedSession extends SessionMatch {
  * 저장된 진행을 읽는다 — 여섯 값이 전부 같을 때만 돌려주고, 다르면 **조용히 버린다**(삭제).
  * 이벤트 핸들러·effect에서만 부른다(렌더 중 금지 — hydration).
  */
-export function readSavedSession(m: SessionMatch): SavedSession | null {
+/** 사람별 진행 키(SPEC §29-8 — 같은 기기 다른 가족이 운동 화면을 열어도 내 진행을 버리지 않는다). 주인(아빠)은 옛 키 그대로 */
+export function workoutSessionKey(person: Person = AREA_OWNER.workout): string {
+  return personStorageKey(WORKOUT_SESSION_KEY, "workout", person);
+}
+
+export function readSavedSession(m: SessionMatch, person: Person = AREA_OWNER.workout): SavedSession | null {
+  const key = workoutSessionKey(person);
   try {
-    const raw = window.localStorage.getItem(WORKOUT_SESSION_KEY);
+    const raw = window.localStorage.getItem(key);
     if (!raw) return null;
     const v = JSON.parse(raw) as Partial<SavedSession> | null;
     const same =
@@ -196,7 +205,7 @@ export function readSavedSession(m: SessionMatch): SavedSession | null {
       v.dateKst === m.dateKst &&
       (v.skip ?? null) === m.skip;
     if (!same) {
-      window.localStorage.removeItem(WORKOUT_SESSION_KEY);
+      window.localStorage.removeItem(key);
       return null;
     }
     const lastStep = sessionStepCount(m.skip) - 1;
@@ -213,17 +222,17 @@ export function readSavedSession(m: SessionMatch): SavedSession | null {
 }
 
 /** 저장된 진행 삭제 — 기록 성공·409·실패 기록 시, 오늘이 운동일이 아닐 때 */
-export function clearSavedSession(): void {
+export function clearSavedSession(person: Person = AREA_OWNER.workout): void {
   try {
-    window.localStorage.removeItem(WORKOUT_SESSION_KEY);
+    window.localStorage.removeItem(workoutSessionKey(person));
   } catch {
     /* 프라이빗 모드 등 — 무시 */
   }
 }
 
-function writeSavedSession(v: SavedSession): void {
+function writeSavedSession(v: SavedSession, person: Person = AREA_OWNER.workout): void {
   try {
-    window.localStorage.setItem(WORKOUT_SESSION_KEY, JSON.stringify(v));
+    window.localStorage.setItem(workoutSessionKey(person), JSON.stringify(v));
   } catch {
     /* 저장 못 해도 세션은 계속된다(새로고침하면 처음부터일 뿐) */
   }
@@ -387,10 +396,11 @@ type RestAlertBody = RestAlertRequest extends infer R ? (R extends unknown ? Omi
  * keepalive: 화면이 숨겨지는 순간(앱 전환·잠금)에도 요청이 나가게 — 본문은 수백 바이트라 64KB 한도와 무관.
  * 보내는 순간 순번을 붙인다 — 서버는 저장된 순번 이하인 요청을 버린다(거꾸로 도착한 숨김 예약이 보임 취소를 이기지 않게).
  */
-function postRestAlert(body: RestAlertBody, keepalive: boolean): void {
+function postRestAlert(body: RestAlertBody, keepalive: boolean, person: Person): void {
   try {
     lastRestAlertSeq = nextRestAlertSeq(lastRestAlertSeq, Date.now());
-    void fetch(REST_ALERT_PATH, {
+    // 알림 받는 사람 = 이 세션 화면의 사람(SPEC §29-8 8) — 서버가 알림 사람(엄마 = mom)으로 바꾼다
+    void personFetch(person, REST_ALERT_PATH, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...body, seq: lastRestAlertSeq }),
@@ -401,10 +411,10 @@ function postRestAlert(body: RestAlertBody, keepalive: boolean): void {
   }
 }
 
-/** 이 기기가 아빠로 알림을 켰는가 — "나는 누구"(localStorage) + 서비스 워커 구독이 있는지. 모르면 false */
-async function thisDeviceGetsAppaAlerts(): Promise<boolean> {
+/** 이 기기가 이 화면의 사람으로 알림을 켰는가(SPEC §29-8 8) — "나는 누구"(localStorage) + 서비스 워커 구독이 있는지. 모르면 false */
+async function thisDeviceGetsRestAlerts(person: Person): Promise<boolean> {
   try {
-    if (window.localStorage.getItem(PUSH_PERSON_STORAGE_KEY) !== "appa") return false;
+    if (window.localStorage.getItem(PUSH_PERSON_STORAGE_KEY) !== restAlertPushPerson(person)) return false;
     if (!("serviceWorker" in navigator)) return false;
     const reg = await navigator.serviceWorker.getRegistration("/sw.js");
     const sub = await reg?.pushManager.getSubscription();
@@ -439,7 +449,10 @@ export default function WorkoutSession({
   prefetchRef,
   onClose,
   onResult,
+  person = AREA_OWNER.workout,
 }: {
+  /** 누구의 세션인가(SPEC §29-8 1·8) — 기록·진행 저장·휴식 알림이 이 사람으로. 생략 = 주인(아빠) */
+  person?: Person;
   match: SessionMatch;
   target: SetPair;
   isRepeat: boolean;
@@ -564,7 +577,7 @@ export default function WorkoutSession({
     const lock = readLockscreenPref();
     lockOnRef.current = lock;
     setLockOn(lock);
-    const saved = readSavedSession({ cycleId, rev, day, targetDay, dateKst, skip });
+    const saved = readSavedSession({ cycleId, rev, day, targetDay, dateKst, skip }, person);
     // 소요시간 시작점(§19-8): 이어서 하기면 처음 연 시각을 그대로(옛 저장값이라 없으면 null — 잴 수 없다), 새 세션이면 지금.
     const opened = Date.now();
     const start = saved ? saved.startedAt : opened;
@@ -594,7 +607,7 @@ export default function WorkoutSession({
   // "이어서 하기 · 풀업 1세트부터"가 된다(시계가 이미 돌고 있다는 뜻과 같다). 기록 성공·409·오늘이 운동일이 아니면 지운다.
   useEffect(() => {
     if (!hydrated || finishedRef.current) return;
-    writeSavedSession({ cycleId, rev, day, targetDay, dateKst, skip, step, restEndsAt, startedAt });
+    writeSavedSession({ cycleId, rev, day, targetDay, dateKst, skip, step, restEndsAt, startedAt }, person);
   }, [hydrated, step, restEndsAt, startedAt, cycleId, rev, day, targetDay, dateKst, skip]);
 
   // 머리 경과 시계 — 1초 틱(§19-8). 시작 시각을 모르면(옛 저장값) 돌리지 않는다. 기록 요청을 보낸 뒤엔 endAt에서 멈춰 보인다.
@@ -622,7 +635,7 @@ export default function WorkoutSession({
       // 숨겨진 채 세션이 사라지면(다른 화면으로 이동 등) 예약해 둔 휴식 알림을 거둔다
       if (restAlertScheduledRef.current !== null) {
         restAlertScheduledRef.current = null;
-        postRestAlert({ op: "cancel" }, true);
+        postRestAlert({ op: "cancel" }, true, person);
       }
     },
     [speechRef],
@@ -746,11 +759,11 @@ export default function WorkoutSession({
     let alive = true;
     void (async () => {
       try {
-        const res = await fetch(REST_ALERT_PATH, { cache: "no-store" });
+        const res = await personFetch(person, REST_ALERT_PATH, { cache: "no-store" });
         if (!alive || !res.ok) return;
         restAlertEnabledRef.current = true;
-        postRestAlert({ op: "cancel" }, false);
-        const mine = await thisDeviceGetsAppaAlerts();
+        postRestAlert({ op: "cancel" }, false, person);
+        const mine = await thisDeviceGetsRestAlerts(person);
         if (alive) setAlertStatus(mine ? "on" : "off");
       } catch {
         /* 꺼진 것으로 — 줄을 숨긴 채 */
@@ -775,13 +788,13 @@ export default function WorkoutSession({
       });
       if (act.kind === "cancel") {
         restAlertScheduledRef.current = null;
-        postRestAlert({ op: "cancel" }, false);
+        postRestAlert({ op: "cancel" }, false, person);
       } else if (act.kind === "schedule") {
         const next = steps[stepRef.current];
         if (!next) return;
         const partner = steps.find((x) => x.setIndex === next.setIndex && x.step !== next.step) ?? null;
         restAlertScheduledRef.current = act.endsAt;
-        postRestAlert({ op: "schedule", remainingMs: act.remainingMs, label: restAlertLabel(next, partner), setNo: next.setIndex + 1 }, true);
+        postRestAlert({ op: "schedule", remainingMs: act.remainingMs, label: restAlertLabel(next, partner), setNo: next.setIndex + 1 }, true, person);
       }
     };
     const onVisibility = () => handle(document.visibilityState === "visible");
@@ -859,17 +872,17 @@ export default function WorkoutSession({
         ? { cycleId, expectedRev: rev, kind: "fail", day, targetDay, failed, durationSec, skip }
         : { cycleId, expectedRev: rev, kind: "complete", day, targetDay, failed: null, durationSec, skip };
     try {
-      const { status, data } = await postWorkout<WorkoutLogResponse>("/api/workout/log", body);
+      const { status, data } = await postWorkout<WorkoutLogResponse>("/api/workout/log", body, person);
       if (data?.ok) {
         finishedRef.current = true;
-        clearSavedSession();
+        clearSavedSession(person);
         if (kind === "complete") speechHandedOffRef.current = true; // 오늘 완료 안내는 오버레이가 닫혀도 끝까지(§19-6)
         onResult({ type: "logged", kind });
         return;
       }
       if (isStaleStatus(status)) {
         finishedRef.current = true;
-        clearSavedSession();
+        clearSavedSession(person);
         // 완료 409는 대개 이미 들어간 기록이다(부모가 새로고침 뒤 recorded_today로 확인) — 완료 안내를 끊지 않는다
         if (kind === "complete") speechHandedOffRef.current = true;
         onResult({ type: "stale", kind, messageKo: data?.messageKo ?? STALE_FALLBACK_KO });
@@ -1090,7 +1103,7 @@ export default function WorkoutSession({
         <header className={s.head}>
           <div className="min-w-0">
             <p className="t-caption">
-              💪 아빠의 운동 · 세션
+              💪 {PERSON_LABEL_KO[person].name}의 운동 · 세션
               {/* 경과 시계(§19-8) — 1초 틱이라 낭독하지 않는다(aria-live off). 시작을 모르면(옛 저장값) 숨긴다 */}
               {startedAt !== null && (
                 <span className={`t-meta-chip ml-2 ${s.elapsed}`} role="timer" aria-live="off" aria-label="처음 시작부터 지난 시간">
@@ -1228,7 +1241,7 @@ export default function WorkoutSession({
               <Link href="/family/settings" className="underline">
                 가족 설정
               </Link>
-              에서 이 폰을 &lsquo;아빠&rsquo;로 알림 켜기
+              에서 이 폰을 &lsquo;{PERSON_LABEL_KO[person].name}&rsquo;로 알림 켜기
             </p>
           )}
         </div>

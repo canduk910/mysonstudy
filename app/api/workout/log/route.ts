@@ -16,6 +16,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { kstTodayString } from "@/lib/kst";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { getStore } from "@/lib/store";
 import { isWorkoutDay, LAST_WORKOUT_DAY, SETS_PER_EXERCISE } from "@/lib/workout";
 import type { WorkoutLogRequest, WorkoutLogResponse } from "@/lib/workout-contract";
@@ -78,6 +79,9 @@ function json(body: WorkoutLogResponse, status = 200) {
 }
 
 export async function POST(req: Request) {
+  // 누구의 운동인가(SPEC §29-8 1·3) — 없으면 주인(아빠), 틀리면 400. 판정은 그 사람 사이클만(스토어 원자 단위 안)
+  const who = resolveRequestPerson(req, "workout");
+  if (!who.ok) return who.response;
   const store = getStore();
 
   let raw: unknown;
@@ -106,7 +110,7 @@ export async function POST(req: Request) {
   const todayKst = kstTodayString(now);
 
   try {
-    const result = await store.logWorkoutEvent(id, { expectedRev, kind, day, targetDay, failed, durationSec, skip, todayKst, nowIso });
+    const result = await store.logWorkoutEvent(id, { expectedRev, kind, day, targetDay, failed, durationSec, skip, todayKst, nowIso }, who.person);
     switch (result.status) {
       case "ok": {
         const { record } = result;

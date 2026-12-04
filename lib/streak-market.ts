@@ -57,17 +57,19 @@ export const STREAK_MARKET_CATALOG: readonly MarketCourse[] = [
     nameKo: "오늘의 일본어",
     descKo: "회화·N5 단어·청해/모의고사·복습을 하루 30분.",
     dailyKo: "오늘의 일본어 한 회차",
-    persons: ["appa"],
+    // §29-4·§29-8 2: 사람별 진도 원천(jaDailySessions.person)이 생겨 셋 모두에게 연다
+    persons: ["appa", "mama", "eunwoo"],
     plans: [30, 60, 90],
     defaultPlan: 90,
   },
   {
     id: "mom-english",
     emoji: "💬",
-    nameKo: "엄마의 생활영어",
+    // §29-4: 코스 이름에서 사람을 뺀다
+    nameKo: "생활영어(소리 블록)",
     descKo: "소리 블록 1년 과정 — 하루 레슨과 주간 테스트.",
     dailyKo: "레슨 또는 주간 테스트 하나",
-    persons: ["mama"],
+    persons: ["appa", "mama", "eunwoo"],
     plans: [30, 60, 90, 120, 200],
     defaultPlan: 200,
   },
@@ -77,16 +79,17 @@ export const STREAK_MARKET_CATALOG: readonly MarketCourse[] = [
     nameKo: "러시안 파이터",
     descKo: "풀업·푸시업 사다리 루틴을 지킨 날(계획된 쉬는 날 포함 · 부상 휴식만 한 날은 세지 않아요).",
     dailyKo: "루틴을 지킨 날",
-    persons: ["appa"],
+    persons: ["appa", "mama", "eunwoo"],
     plans: [30, 60, 90, 120, 200],
     defaultPlan: 30,
   },
   {
     id: "eunwoo-english",
     emoji: "📗",
-    nameKo: "은우 영어",
+    // §29-4: 이름에서 사람을 뺀다. 대상은 P2(은우 영어 사람별 기록)까지 은우만(§29-6 — 화면이 사람을 모르는 상태로 열지 않는다)
+    nameKo: "영어 단어장·자유대화",
     descKo: "단어장 시험·자유대화·오늘의 복습 중 한 판.",
-    dailyKo: "은우 영어 한 판",
+    dailyKo: "영어 한 판",
     persons: ["eunwoo"],
     plans: [30, 60, 90, 120, 200],
     defaultPlan: 30,
@@ -101,17 +104,20 @@ export function marketCourseOf(id: string): MarketCourse | null {
   return STREAK_MARKET_CATALOG.find((c) => c.id === id) ?? null;
 }
 
-/** 코스 화면 — 영어회화는 그 사람의 영어회화 홈, 나머지는 기존 영역 화면(§28-3) */
+/**
+ * 코스 화면 — 그 사람의 사람 경로(§29-2·§29-8 5): 영어회화 `/{사람}/en-talk`, 오늘의 일본어 `/{사람}/japanese/daily`,
+ * 생활영어 `/{사람}/mom`, 운동 `/{사람}/workout`. 은우 영어는 P2 전까지 기존 영역(`/english`).
+ */
 export function marketCourseHref(courseId: MarketCourseId, person: Person): string {
   switch (courseId) {
     case "en-talk":
       return `${PERSON_HUB_HREF[person]}/en-talk`;
     case "ja-daily":
-      return "/japanese/daily";
+      return `${PERSON_HUB_HREF[person]}/japanese/daily`;
     case "mom-english":
-      return "/mom";
+      return `${PERSON_HUB_HREF[person]}/mom`;
     case "workout":
-      return "/workout";
+      return `${PERSON_HUB_HREF[person]}/workout`;
     case "eunwoo-english":
       return "/english";
   }

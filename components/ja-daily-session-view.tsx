@@ -11,6 +11,7 @@
  * 복습 칸: 일본어 오늘의 복습 남은 수(`GET /api/review/japanese`). 0이면 자동 ✓. "복습하러 가기"는 이 회차를 먼저 저장(복습 done)하고 이동한다
  * — 이 화면을 떠나면 진행이 사라지기 때문이다.
  * 원음 URL은 이 화면 한 곳에서 모아 만든다(useJaAudioUrls — 언마운트 때 revoke).
+ * 사람별(SPEC §29-8 4·5): 회차·저장·복습 수는 `view.person`으로(lib/person-fetch — `?person=`), 복습 큐도 그 사람 것. 링크는 `areaHref`.
  */
 
 import Link from "next/link";
@@ -25,6 +26,8 @@ import { jaDailyExamLabel, jaDailyKaiwaLabel, jaDailySessionSummary, jaDailyVoca
 import type { ReviewQueueResponse } from "@/lib/review-contract";
 import { stopSpeaking } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 
 type StepKey = "kaiwa" | "vocab" | "exam" | "review";
 const STEPS: StepKey[] = ["kaiwa", "vocab", "exam", "review"];
@@ -54,7 +57,8 @@ function audioKeysOf(d: JaDailySessionOk): string[] {
 type Load = { kind: "loading" } | { kind: "ok"; data: JaDailySessionOk } | { kind: "error"; messageKo: string; nextN: number | null };
 type Save = "idle" | "saving" | "saved" | "error";
 
-export default function JaDailySessionView({ n }: { n: number }) {
+export default function JaDailySessionView({ n, view = ownerView("ja-daily") }: { n: number; view?: PersonView }) {
+  const person = view.person;
   const router = useRouter();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [stepIdx, setStepIdx] = useState(0);
@@ -74,7 +78,7 @@ export default function JaDailySessionView({ n }: { n: number }) {
     idRef.current = newClientId();
     startedAtRef.current = new Date().toISOString();
     let alive = true;
-    fetch(`/api/japanese/daily/session/${n}`, { cache: "no-store" })
+    personFetch(person, `/api/japanese/daily/session/${n}`, { cache: "no-store" })
       .then(async (r) => ({ status: r.status, body: (await r.json().catch(() => null)) as JaDailySessionResponse | null }))
       .then(({ body }) => {
         if (!alive) return;
@@ -85,7 +89,7 @@ export default function JaDailySessionView({ n }: { n: number }) {
     return () => {
       alive = false;
     };
-  }, [n]);
+  }, [n, person]);
 
   // 화면을 떠나면 소리를 멈춘다
   useEffect(
@@ -105,7 +109,7 @@ export default function JaDailySessionView({ n }: { n: number }) {
   useEffect(() => {
     if (step !== "review") return;
     let alive = true;
-    fetch("/api/review/japanese", { cache: "no-store" })
+    personFetch(person, "/api/review/japanese", { cache: "no-store" })
       .then((r) => (r.ok ? (r.json() as Promise<ReviewQueueResponse>) : null))
       .then((b) => {
         if (!alive) return;
@@ -115,7 +119,7 @@ export default function JaDailySessionView({ n }: { n: number }) {
     return () => {
       alive = false;
     };
-  }, [step]);
+  }, [step, person]);
 
   const buildRecord = useCallback(
     (st: Record<StepKey, "done" | "skipped">): JaDailySessionRecord => {
@@ -142,13 +146,13 @@ export default function JaDailySessionView({ n }: { n: number }) {
       setSave("saving");
       setSaveMsg(null);
       try {
-        const res = await fetch("/api/japanese/daily/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(rec) });
+        const res = await personFetch(person, "/api/japanese/daily/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(rec) });
         const body = (await res.json().catch(() => null)) as JaDailySaveResponse | null;
         if (body?.ok) {
           setSave("saved");
           window.dispatchEvent(new Event(STREAK_REFRESH_EVENT));
           // 내일 미리보기
-          fetch("/api/japanese/daily", { cache: "no-store" })
+          personFetch(person, "/api/japanese/daily", { cache: "no-store" })
             .then((r) => r.json() as Promise<JaDailyIndexResponse>)
             .then((ix) => {
               if (!ix.ok) return;
@@ -173,7 +177,7 @@ export default function JaDailySessionView({ n }: { n: number }) {
         return false;
       }
     },
-    [],
+    [person],
   );
 
   const finishStep = useCallback(
@@ -215,11 +219,11 @@ export default function JaDailySessionView({ n }: { n: number }) {
         <p className="t-body">{load.messageKo}</p>
         <div className="mt-4 flex flex-wrap gap-2">
           {load.nextN !== null ? (
-            <Link href={`/japanese/daily/${load.nextN}`} className="u-btn u-btn-primary">
+            <Link href={areaHref(view, `/japanese/daily/${load.nextN}`)} className="u-btn u-btn-primary">
               Day {load.nextN} 하러 가기
             </Link>
           ) : null}
-          <Link href="/japanese/daily" className="u-btn u-btn-secondary">
+          <Link href={areaHref(view, "/japanese/daily")} className="u-btn u-btn-secondary">
             오늘의 일본어 홈
           </Link>
         </div>
@@ -314,7 +318,7 @@ export default function JaDailySessionView({ n }: { n: number }) {
             <>
               <p className="t-body">오늘의 복습 수를 읽지 못했어요.</p>
               <div className="mt-4 flex flex-wrap gap-2">
-                <button type="button" className="u-btn u-btn-primary" onClick={() => finishStep("review", "done", { thenGo: "/japanese/review" })}>
+                <button type="button" className="u-btn u-btn-primary" onClick={() => finishStep("review", "done", { thenGo: areaHref(view, "/japanese/review") })}>
                   끝내고 복습하러 가기
                 </button>
                 <button type="button" className="u-btn u-btn-secondary" onClick={() => finishStep("review", "skipped")}>
@@ -334,7 +338,7 @@ export default function JaDailySessionView({ n }: { n: number }) {
               <p className="t-body">📅 오늘의 복습이 {review.count}개 남았어요. N5 단어는 처음 배운 다음 날부터 여기에 돌아와요.</p>
               <p className="t-caption mt-1 text-ink-3">복습하러 가면 이 회차를 먼저 저장해요.</p>
               <div className="mt-4 flex flex-wrap gap-2">
-                <button type="button" className="u-btn u-btn-primary" onClick={() => finishStep("review", "done", { thenGo: "/japanese/review" })} data-testid="ja-daily-go-review">
+                <button type="button" className="u-btn u-btn-primary" onClick={() => finishStep("review", "done", { thenGo: areaHref(view, "/japanese/review") })} data-testid="ja-daily-go-review">
                   끝내고 복습하러 가기 →
                 </button>
                 <button type="button" className="u-btn u-btn-secondary" onClick={() => finishStep("review", "skipped")} data-testid="ja-daily-finish">
@@ -374,11 +378,11 @@ export default function JaDailySessionView({ n }: { n: number }) {
           ) : null}
           <div className="mt-5 flex flex-col gap-2">
             {typeof review === "object" && review !== null && review.count > 0 ? (
-              <Link href="/japanese/review" className="u-btn u-btn-primary">
+              <Link href={areaHref(view, "/japanese/review")} className="u-btn u-btn-primary">
                 📅 오늘의 복습 {review.count}개
               </Link>
             ) : null}
-            <Link href="/japanese/daily" className="u-btn u-btn-secondary">
+            <Link href={areaHref(view, "/japanese/daily")} className="u-btn u-btn-secondary">
               오늘의 일본어 홈
             </Link>
           </div>

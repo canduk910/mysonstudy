@@ -6,6 +6,8 @@
  * `GET /api/japanese/daily` 하나로 그린다: 오늘 회차 시작 · 진행률 · 과정표(끝낸 칸 = 다시 하기) · 원음 상태(이 기기) · 가져오기 둘
  * (내용 파일 → `POST /api/japanese/daily/import` / 원음 묶음 jpack → lib/ja-audio-store 기기 저장 — 서버로 보내지 않는다) · 모의 2회 실전 점수.
  * 내용이 하나도 없으면 가져오기 안내만. "오늘 완료"는 서버의 `doneTodayN`(lib/ja-daily-streak `jaDailyDoneTodayN` — 스트릭과 같은 판정).
+ * 사람별(SPEC §29-8 5): `view`(서버 prop)의 사람으로 영역 API를 부르고(lib/person-fetch — `?person=`), 링크는 `areaHref`로 그 경로를 유지한다.
+ * 헷갈린 단어 모음(§23-12)은 주인(아빠) 전용이라 주인에게만 보인다.
  */
 
 import Link from "next/link";
@@ -13,6 +15,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { JaDailyImportResponse, JaDailyIndexOk, JaDailyIndexResponse, JaDailyMockScore, JaDailySessionResponse } from "@/lib/ja-daily-contract";
 import { importJaAudioPack, listJaAudioKeys, requestJaAudioPersist } from "@/lib/ja-audio-store";
 import { jaDailySessionSummary } from "@/lib/ja-daily-quiz";
+import { personFetch } from "@/lib/person-fetch";
+import { AREA_OWNER, areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 
 /** 내용 파일 상한(라우트와 같은 6MB — 클라이언트 사전 차단) */
 const IMPORT_MAX_BYTES = 6 * 1024 * 1024;
@@ -27,7 +31,7 @@ function neededAudioKeys(ix: JaDailyIndexOk): string[] {
   return [...keys];
 }
 
-function ContentImport({ onDone }: { onDone: () => void }) {
+function ContentImport({ onDone, view }: { onDone: () => void; view: PersonView }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -47,7 +51,7 @@ function ContentImport({ onDone }: { onDone: () => void }) {
     }
     setBusy(true);
     try {
-      const res = await fetch("/api/japanese/daily/import", { method: "POST", headers: { "content-type": "application/json" }, body: text });
+      const res = await personFetch(view.person, "/api/japanese/daily/import", { method: "POST", headers: { "content-type": "application/json" }, body: text });
       const body = (await res.json().catch(() => null)) as JaDailyImportResponse | null;
       if (body?.ok) {
         const parts = (Object.keys(KIND_KO) as (keyof typeof KIND_KO)[])
@@ -186,17 +190,17 @@ function ScoreLine({ score }: { score: JaDailyMockScore }) {
   );
 }
 
-export default function JaDailyHome() {
+export default function JaDailyHome({ view = ownerView("ja-daily") }: { view?: PersonView }) {
   const [ix, setIx] = useState<JaDailyIndexOk | null | "error">(null);
   const [audioKeys, setAudioKeys] = useState<string[] | null>(null);
   const [score, setScore] = useState<JaDailyMockScore | null>(null);
 
   const reload = useCallback(() => {
-    fetch("/api/japanese/daily", { cache: "no-store" })
+    personFetch(view.person, "/api/japanese/daily", { cache: "no-store" })
       .then((r) => r.json() as Promise<JaDailyIndexResponse>)
       .then((b) => setIx(b.ok ? b : "error"))
       .catch(() => setIx("error"));
-  }, []);
+  }, [view.person]);
   const reloadAudio = useCallback(() => {
     void listJaAudioKeys().then(setAudioKeys);
   }, []);
@@ -211,7 +215,7 @@ export default function JaDailyHome() {
   useEffect(() => {
     if (!scoreDone || scoreN === null) return;
     let alive = true;
-    fetch(`/api/japanese/daily/session/${scoreN}`, { cache: "no-store" })
+    personFetch(view.person, `/api/japanese/daily/session/${scoreN}`, { cache: "no-store" })
       .then((r) => r.json() as Promise<JaDailySessionResponse>)
       .then((b) => {
         if (alive && b.ok && b.exam.type === "mockScore") setScore(b.exam.score);
@@ -220,7 +224,7 @@ export default function JaDailyHome() {
     return () => {
       alive = false;
     };
-  }, [scoreDone, scoreN]);
+  }, [scoreDone, scoreN, view.person]);
 
   if (ix === null) return <p className="t-body text-ink-3">불러오는 중…</p>;
   if (ix === "error") return <p className="t-body text-danger">불러오지 못했어요. 잠시 뒤 다시 열어 주세요.</p>;
@@ -228,7 +232,7 @@ export default function JaDailyHome() {
   const imports = (
     <section key="imports" className="u-card flex flex-col gap-4 p-4" data-testid="ja-daily-imports">
       <p className="t-section-title">📦 가져오기</p>
-      <ContentImport onDone={reload} />
+      <ContentImport onDone={reload} view={view} />
       <AudioImport onDone={reloadAudio} />
     </section>
   );
@@ -266,7 +270,7 @@ export default function JaDailyHome() {
             <p className="t-list-title">오늘 완료 ✓</p>
             <p className="t-caption mt-1 text-ink-2">Day {ix.doneTodayN} 끝 — 내일 Day {next.n}</p>
             {nextSession ? (
-              <Link href={`/japanese/daily/${next.n}`} className="u-btn u-btn-secondary mt-4 w-full" data-testid="ja-daily-start">
+              <Link href={areaHref(view, `/japanese/daily/${next.n}`)} className="u-btn u-btn-secondary mt-4 w-full" data-testid="ja-daily-start">
                 Day {next.n} 미리 하기
               </Link>
             ) : null}
@@ -275,7 +279,7 @@ export default function JaDailyHome() {
           <>
             <p className="t-caption text-ink-3">{next.courseDone ? "과정 완료 · 반복 모드" : "오늘 회차"}</p>
             <p className="t-body mt-1">{jaDailySessionSummary(nextSession, ix.content.lessons)}</p>
-            <Link href={`/japanese/daily/${next.n}`} className="u-btn u-btn-primary mt-4 w-full" data-testid="ja-daily-start">
+            <Link href={areaHref(view, `/japanese/daily/${next.n}`)} className="u-btn u-btn-primary mt-4 w-full" data-testid="ja-daily-start">
               ▶ Day {next.n} 시작
             </Link>
           </>
@@ -304,7 +308,7 @@ export default function JaDailyHome() {
             const cls = done ? "bg-accent text-white" : isNext ? "border-2 border-accent text-accent-ink" : "border border-line text-ink-3";
             const cell = <span className={`flex aspect-square items-center justify-center rounded text-[11px] tabular-nums ${cls}`}>{s.n}</span>;
             return done || isNext ? (
-              <Link key={s.n} href={`/japanese/daily/${s.n}`} title={done ? `Day ${s.n} 다시 하기` : `Day ${s.n}`} aria-label={done ? `Day ${s.n} 다시 하기` : `Day ${s.n} 시작`}>
+              <Link key={s.n} href={areaHref(view, `/japanese/daily/${s.n}`)} title={done ? `Day ${s.n} 다시 하기` : `Day ${s.n}`} aria-label={done ? `Day ${s.n} 다시 하기` : `Day ${s.n} 시작`}>
                 {cell}
               </Link>
             ) : (
@@ -335,9 +339,11 @@ export default function JaDailyHome() {
         </p>
       </section>
 
-      <Link href="/japanese/weak" className="u-btn u-btn-secondary" data-testid="ja-daily-weak-link">
-        🤔 헷갈린 단어 모음 · PDF
-      </Link>
+      {view.person === AREA_OWNER["ja-daily"] ? (
+        <Link href="/japanese/weak" className="u-btn u-btn-secondary" data-testid="ja-daily-weak-link">
+          🤔 헷갈린 단어 모음 · PDF
+        </Link>
+      ) : null}
 
       {imports}
     </div>

@@ -905,7 +905,7 @@ async function runAppChecks(): Promise<CheckResult[]> {
   const helperPages = pages.filter((f) => phraseHelperModeForPath(routeOf(f)) !== null);
   const noHelper = pages.filter((f) => phraseHelperModeForPath(routeOf(f)) === null).map(routeOf);
   add(
-    "도우미가 없는 페이지 = 홈·사람 고르기(은우·엄마·아빠)·가족 보드·수학·운동·엄마의 생활영어·잠금 화면·🛒 스트릭 마켓·🗽 매일 영어회화(사람 허브 아래)뿐",
+    "도우미가 없는 페이지 = 홈·사람 고르기(은우·엄마·아빠)·가족 보드·수학·운동·엄마의 생활영어·잠금 화면·🛒 스트릭 마켓·🗽 매일 영어회화(사람 허브 아래)·사람 경로 영역 화면(§29)뿐",
     noHelper.every(
       (r) =>
         r === "/" ||
@@ -921,7 +921,9 @@ async function runAppChecks(): Promise<CheckResult[]> {
         r === "/unlock" ||
         // 2026-12-03 SPEC §28 — 마켓(가족 공용)·영어회화(/{사람}/en-talk…, 사람 허브 아래라 도우미 모드 없음 — 🎤는 연습이지 시험이 아니다)
         r === "/market" ||
-        /^\/(eunwoo|mama|appa)\/en-talk(\/|$)/.test(r),
+        /^\/(eunwoo|mama|appa)\/en-talk(\/|$)/.test(r) ||
+        // 2026-12-03 SPEC §29-8 5 — 사람 경로(얇은 실제 라우트: 오늘의 일본어·그 복습·생활영어·운동). 첫 조각이 사람이라 도우미 모드 없음(P1 — 주인 옛 경로는 그대로)
+        /^\/(eunwoo|mama|appa)\/(japanese\/daily|japanese\/review|mom|workout)(\/|$)/.test(r),
     ) && helperPages.length > 30,
     noHelper.join(", "),
   );

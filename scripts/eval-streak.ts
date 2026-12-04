@@ -43,7 +43,7 @@ import { reviewFullDays, reviewStreakSessions, reviewTodayLabel } from "../lib/r
 import { APPA_BOTH_FROM, FREEZES_PER_MONTH, STREAK_BADGES, STREAK_V2_FROM, appaRepairHintOf, appaRepairHintText, badgesOf, decideBridges, doneForPush, kstWeekDays, litDaysOf, needsMoreToday, repairHintText, streakFromStatus, weekCells } from "../lib/streak-v2";
 import { appaInputV2, appaPersonV2, appaTodayLabel, familyV2, personV2, trackV2 } from "../lib/streak-v2-assemble";
 import { addDays, addRuns, isFullAttempt, isFullFrameDrill, isFullMomLessonRecord, isFullQuiz, isFullTalk } from "../lib/streak-v2-sources";
-import { decidePushes, isQuietHHMM, kstHalfHourHHMM, pushStates, pushText, PUSH_DAILY_MAX, TICK_SKEW_MS } from "../lib/push-decide";
+import { decidePushes, isQuietHHMM, kstHalfHourHHMM, pushStates, pushText, PUSH_DAILY_MAX, PUSH_HUB_URL_OF, TICK_SKEW_MS } from "../lib/push-decide";
 import type { PersonStreak, StreakResponse } from "../lib/streak-contract";
 import { DEFAULT_PUSH_PREFS } from "../lib/push-contract";
 import { MOM_REVIEW_WEEKS, momStreakWeekKo } from "../lib/mom-plan";
@@ -723,7 +723,8 @@ const TODAY = "2026-09-21";
   add(
     B,
     "/api/streak 배선: 영역별 reviewsOf로 은우·일본어·영어 트랙에 각각 · 복습 일정을 못 읽으면 복습만 빼고 · 라벨은 그 트랙에 다른 기록이 없을 때만",
-    /reviewsOf = \(area: ReviewArea\) => \(reviewSchedules \?\? \[\]\)\.filter\(\(r\) => r\.area === area\)/.test(route) &&
+    // 사람별 기록(§29-8 4) — 영역 주인의 복습만(person 없는 기록 = 주인)
+    /reviewsOf = \(area: ReviewArea\) => \(reviewSchedules \?\? \[\]\)\.filter\(\(r\) => r\.area === area && reviewPersonOf\(r\) === REVIEW_AREA_OWNER\[area\]\)/.test(route) &&
       /reviewStreakSessions\(reviewsOf\("english"\)\)/.test(route) &&
       /reviewStreakSessions\(reviewsOf\("japanese"\)\)/.test(route) &&
       /reviewStreakSessions\(reviewsOf\("toeic"\)\)/.test(route) &&
@@ -1225,6 +1226,13 @@ const TODAY = "2026-09-21";
   const momToday = decidePushes({ nowHHMM: "21:00", states: withMom, prefs: DEFAULT_PUSH_PREFS, sentToday: [] }).find((x) => x.person === "mom" && x.kind === "today");
   add(B, "엄마 실제 상태: 오늘 아직 → today 알림·URL /mom", !!momToday && momToday.url === "/mom", JSON.stringify(momToday ?? null));
   {
+    // 콕 찌르기·가족 알림 클릭 주소 = 받는 사람의 허브(SPEC §29-5 · QA common_person_1 P3)
+    const S0 = { person: "mom" as const, doneToday: false, current: 3, freezeLeft: 1, pendingRepairYesterday: false, missingTracks: [] as string[] };
+    const hubs = { eunwoo: PERSON_HUB_HREF.eunwoo, appa: PERSON_HUB_HREF.appa, mom: PERSON_HUB_HREF.mama } as const;
+    const ok = (["eunwoo", "appa", "mom"] as const).every((p) => pushText(p, "poke", { ...S0, person: p }, { from: "appa" }).url === hubs[p] && pushText(p, "family", { ...S0, person: p }, { about: "eunwoo" }).url === hubs[p] && PUSH_HUB_URL_OF[p] === hubs[p]);
+    add(B, "사람별: 콕 찌르기·가족 알림 클릭 주소 = 받는 사람 허브(엄마 /mama · 아빠 /appa · 은우 /eunwoo — PERSON_HUB_HREF와 같은 값)", ok, JSON.stringify(PUSH_HUB_URL_OF));
+  }
+  {
     // 0일 문구 — "🔥 0일이 걸려 있어요"·0일인데 🧊 카드 안내 금지. 5일은 기존 문구 그대로
     const S = (current: number, freezeLeft = 1) => ({ person: "mom" as const, doneToday: false, current, freezeLeft, pendingRepairYesterday: false, missingTracks: [] as string[] });
     const t0 = pushText("mom", "today", S(0)).body;
@@ -1282,12 +1290,13 @@ const TODAY = "2026-09-21";
   const backs: [string, string][] = [
     ["app/math/page.tsx", "/eunwoo"],
     ["components/english-nav.tsx", "/eunwoo"],
-    ["app/mom/page.tsx", "/mama"],
+    // 생활영어·운동은 사람별 기록(§29-8 5)으로 화면 본문이 components/area-pages로 옮겨 갔다 — 주인 view의 돌아가기는 그 사람 허브
+    ["components/area-pages/mom-pages.tsx", "/mama"],
     ["app/japanese/page.tsx", "/appa"],
     ["app/toeic/page.tsx", "/appa"],
-    ["app/workout/page.tsx", "/appa"],
+    ["components/area-pages/workout-pages.tsx", "/appa"],
   ];
-  const badBack = backs.filter(([f, href]) => !src(f).includes(`href="${href}"`) || src(f).includes('href="/"'));
+  const badBack = backs.filter(([f, href]) => !(src(f).includes(`href="${href}"`) || src(f).includes(`href: "${href}"`)) || src(f).includes('href="/"'));
   add(B, "과목 첫 화면 '← 과목 선택'이 그 사람 허브로 간다(6곳, href=\"/\" 없음)", badBack.length === 0, badBack.length === 0 ? "6곳" : badBack.map(([f]) => f).join(", "));
 }
 
@@ -2009,6 +2018,17 @@ let recentAssembly: () => Promise<void> = async () => {
       };
       const whole = ["listAllVocabQuizzes", "listAllJaQuizzes", "listJaKanjiQuizzes"]; // 이 셋은 예전부터 라우트 전체 실패
       const momNull = ["hasMomContent", "listMomLessons", "listMomTests"];
+      /**
+       * 사람별 기록(SPEC §29-8) — 영역 주인 아닌 사람도 그 컬렉션의 자기 기록으로 한 판을 모으므로, 그 컬렉션을 못 읽으면 그 사람도 known:false다.
+       * (판정 반례 장면 `hit`은 주인 기록만 지어내므로 그대로 두고, known 표에만 더한다.)
+       */
+      const hitKnown: Record<string, Who[]> = {
+        ...hit,
+        listWorkoutCycles: ["appa", "eunwoo", "mom"],
+        listJaDailySessions: ["appa", "eunwoo", "mom"],
+        listMomLessons: ["mom", "eunwoo", "appa"],
+        listMomTests: ["mom", "eunwoo", "appa"],
+      };
       add(B, "known: 읽는 컬렉션은 15종(영어회화 포함) — 실패 때 영향받는 사람 표와 같다", R14.length === 15 && [...whole, ...Object.keys(hit)].sort().join() === [...R14].sort().join(), R14.join());
 
       const scenes: Record<string, (c: string, w: Who) => Record<string, unknown[]>> = {
@@ -2078,8 +2098,8 @@ let recentAssembly: () => Promise<void> = async () => {
         if (!res) continue;
         for (const w of ["eunwoo", "appa", "mom"] as const) {
           const row = res.recent!.rows[w];
-          if (!hit[c].includes(w)) { if (JSON.stringify(row) !== JSON.stringify(ok[w])) bad14 += ` ${c}/${w}:번짐`; }
-          else if (momNull.includes(c)) { if (row !== null) bad14 += ` ${c}/${w}:줄 있음`; }
+          if (!hitKnown[c].includes(w)) { if (JSON.stringify(row) !== JSON.stringify(ok[w])) bad14 += ` ${c}/${w}:번짐`; }
+          else if (momNull.includes(c) && w === "mom") { if (row !== null) bad14 += ` ${c}/${w}:줄 있음`; }
           else if (row === null || row.known || row.note !== null) bad14 += ` ${c}/${w}:말함`;
         }
       }
@@ -2110,26 +2130,39 @@ let recentAssembly: () => Promise<void> = async () => {
       ] as const;
       add(B, "조립: 아빠 만회 한 줄 = appaRepairHintOf(다섯 경우 — 어학 0·1·2판 × 운동)", cases.every(([g, want, gym]) => g.gym === gym && g.fn === want && g.text === `어제 어학을 놓쳤어요. ${want}`), cases.map(([g]) => g.text).join(" / "));
     }
-    // 상세만 던지게 — 운동 라벨 표를 만드는 마지막 filter 호출에서만 던진다
+    // 상세만 던지게 — 운동 사이클 배열(과 거기서 거른 배열)의 n번째 filter 호출에서 던진다.
+    // 사람별 기록(§29-8)으로 사이클을 사람마다 먼저 거르게 되어 "마지막 호출"이 상세 안이라는 보장이 없다 —
+    // 던지는 자리를 하나씩 옮겨 가며 "상세 안에서 던진" 자리(recent만 빠지고 나머지 동일)가 있는지 찾는다(밖에서 던지면 건너뛴다).
     let calls = 0;
     let limit = Infinity;
-    const arr = () => {
+    const arr = (): unknown[] => {
       const a: unknown[] = [];
       a.filter = ((...args: Parameters<unknown[]["filter"]>) => {
         calls += 1;
-        if (calls >= limit) throw new Error("상세 실패(지어낸 것)");
-        return Array.prototype.filter.apply([], args);
+        if (calls === limit) throw new Error("상세 실패(지어낸 것)");
+        const out = arr();
+        out.push(...Array.prototype.filter.apply([], args));
+        return out;
       }) as typeof a.filter;
       return a;
     };
     const dry = await run({ listWorkoutCycles: async () => arr() });
     const total = calls;
-    calls = 0;
-    limit = total;
-    const broke = await run({ listWorkoutCycles: async () => arr() });
     const { recent: _r1, ...a1 } = dry;
-    const { recent: _r2, ...a2 } = broke;
-    add(B, "조립: 상세가 던져도 응답은 나가고 recent만 빠진다(다른 필드 값 불변)", total >= 1 && _r1 !== undefined && _r2 === undefined && JSON.stringify(a1) === JSON.stringify(a2), `filter ${total}회`);
+    let hitAt = 0;
+    for (let k = total; k >= 1 && hitAt === 0; k--) {
+      calls = 0;
+      limit = k;
+      try {
+        const broke = await run({ listWorkoutCycles: async () => arr() });
+        const { recent: _r2, ...a2 } = broke;
+        if (_r2 === undefined && JSON.stringify(a1) === JSON.stringify(a2)) hitAt = k;
+      } catch {
+        // 상세 밖에서 던진 자리 — 다음 자리로
+      }
+    }
+    limit = Infinity;
+    add(B, "조립: 상세가 던져도 응답은 나가고 recent만 빠진다(다른 필드 값 불변)", total >= 1 && _r1 !== undefined && hitAt > 0, `filter ${total}회 · 던진 자리 ${hitAt}`);
 
     // ── 🗽 영어회화 통합(SPEC §28-4 · §28-11 4·7) — 지어낸 회차만(문장 없음) ──
     {
@@ -2167,6 +2200,103 @@ let recentAssembly: () => Promise<void> = async () => {
       );
       const asmFail = await computeStreakAssembly({ ...baseStore, listEnTalkSessions: boom, listJaDailySessions: boom } as unknown as Parameters<typeof computeStreakAssembly>[0], today);
       add(B, "영어회화 통합: 읽기 실패 종류만 마켓 모름(null) — 다른 코스 입력은 그대로", asmFail.market.enTalkBySubscription === null && asmFail.market.days["ja-daily"].days === null && asmFail.market.days["mom-english"].days !== null && asmFail.market.days.workout.days !== null, "");
+    }
+    // ── 사람별 기록(SPEC §29-3·§29-7·§29-8 6·7) — 지어낸 기록만 ──
+    {
+      const { computeStreakAssembly } = req("../lib/streak-server.ts") as typeof import("../lib/streak-server");
+      type Asm = Awaited<ReturnType<typeof computeStreakAssembly>>;
+      const asmOf = (over: typeof baseStore = {}): Promise<Asm> => computeStreakAssembly({ ...baseStore, ...over } as unknown as Parameters<typeof computeStreakAssembly>[0], today);
+      const listOf = async (k: string) => (await baseStore[k]()) as Record<string, unknown>[];
+      const stamp = async (k: string, person: string) => (await listOf(k)).map((r) => ({ ...r, person }));
+      const rm = { pullup: 10, pushup: 18 };
+      const ev = (d: string) => ({ date: d, at: `${d}T10:00:00.000Z`, kind: "complete", day: 1, targetDay: 1, failed: null, reps: makeBase(rm), durationSec: null, restedExercise: null });
+      const cyc = (id: string, person: string | null, startDate: string, evDays: string[], rests: unknown[] = []) => ({
+        id, createdAt: `${startDate}T01:00:00.000Z`, cycleNo: 1, startDate, rm, base: makeBase(rm), status: "active", endedAt: null, rev: 0, events: evDays.map(ev), injuryRests: rests, ...(person ? { person } : {}),
+      });
+      const appaGym = [cyc("wa", null, "2026-11-25", ["2026-11-25", "2026-11-27"])];
+      const base0 = await asmOf({ listWorkoutCycles: async () => appaGym });
+      // ① person 없는 기록 = 주인 — 주인 이름을 적어 넣어도 응답·마켓 입력이 바이트 그대로
+      const stamped = await asmOf({
+        listWorkoutCycles: async () => appaGym.map((c) => ({ ...c, person: "appa" })),
+        listJaDailySessions: async () => stamp("listJaDailySessions", "appa"),
+        listMomLessons: async () => stamp("listMomLessons", "mama"),
+        listMomTests: async () => stamp("listMomTests", "mama"),
+        listReviewSchedules: async () => (await listOf("listReviewSchedules")).map((r) => ({ ...r, person: r.area === "english" ? "eunwoo" : r.area === "mom" ? "mama" : "appa" })),
+      });
+      const mk = (m: Asm["market"]) => JSON.stringify({ d: Object.fromEntries(Object.entries(m.days).map(([k, v]) => [k, [v.person, [...(v.days ?? [])], Object.fromEntries(Object.entries(v.byPerson ?? {}).map(([p, x]) => [p, x ? [...x] : null]))]])), s: [...(m.workoutSkipDays ?? [])] });
+      add(B, "사람별: person 없는 기록 = 영역 주인 — 주인을 적어 넣어도 /api/streak 본문·마켓 입력 바이트 동일", JSON.stringify(base0.body) === JSON.stringify(stamped.body) && mk(base0.market) === mk(stamped.market), "");
+      // ② 다른 사람 기록 — 주인 판정에 섞이지 않고 그 사람 트랙에 종류로 붙는다
+      const dailyDone = (d: string, person: string) => ({ id: `jd-${person}-${d}`, n: 2, replay: false, startedAt: iso(d), finishedAt: iso(d, 4), steps: { kaiwa: "done", vocab: "skip", exam: "skip", review: "skip" }, person });
+      const lessonDone = (d: string, person: string) => ({ id: `ml-${person}-${d}`, lessonId: "w1-d2", startedAt: iso(d), finishedAt: iso(d, 4), checks: [{}], person });
+      const mixed = await asmOf({
+        listWorkoutCycles: async () => [...appaGym, cyc("wm", "mama", "2026-11-26", ["2026-11-29"]), cyc("we", "eunwoo", "2026-11-26", ["2026-11-26"], [{ startDate: "2026-11-28", endDate: null, note: "지어낸 부상", scope: "all", earlierScopes: [] }])],
+        listJaDailySessions: async () => [...(await listOf("listJaDailySessions")), dailyDone("2026-11-29", "mama"), dailyDone("2026-11-27", "eunwoo")],
+        listMomLessons: async () => [...(await listOf("listMomLessons")), lessonDone("2026-11-26", "appa"), lessonDone("2026-11-29", "eunwoo")],
+      });
+      const rowOf = (a: Asm, w: "eunwoo" | "appa" | "mom") => a.body.recent!.rows[w]!;
+      const labelsOn = (a: Asm, w: "eunwoo" | "appa" | "mom", d: string) => {
+        const r = a.body.recent!;
+        const i = r.days.indexOf(d);
+        return i < 0 ? [] : rowOf(a, w).cells[i].tracks.flatMap((t) => t.done.map((x) => `${x.label}:${x.count}`));
+      };
+      const appaGymSame = JSON.stringify(mixed.body.appaWorkout) === JSON.stringify(base0.body.appaWorkout) && JSON.stringify(rowOf(mixed, "appa").cells.map((c) => c.tracks.find((t) => t.key === "gym"))) === JSON.stringify(rowOf(base0, "appa").cells.map((c) => c.tracks.find((t) => t.key === "gym")));
+      add(B, "사람별: 엄마·은우 운동 사이클은 아빠 💪 트랙에 섞이지 않는다", appaGymSame, "");
+      add(
+        B,
+        "사람별: 엄마 회차·운동은 엄마 트랙에(종류 오늘의 일본어·운동) · 아빠 어학에 엄마 회차 없음",
+        labelsOn(mixed, "mom", "2026-11-29").includes("오늘의 일본어:1") && labelsOn(mixed, "mom", "2026-11-29").includes("운동:1") && !labelsOn(mixed, "appa", "2026-11-29").some((l) => l.startsWith("오늘의 일본어")),
+        `mom=${labelsOn(mixed, "mom", "2026-11-29").join()} appa=${labelsOn(mixed, "appa", "2026-11-29").join()}`,
+      );
+      add(
+        B,
+        "사람별: 은우 — 레슨·오늘의 일본어·실제 운동한 날만 운동 한 판(부상 휴식만 한 날은 아님) · 아빠 레슨은 어학 트랙에",
+        labelsOn(mixed, "eunwoo", "2026-11-29").includes("레슨:1") && labelsOn(mixed, "eunwoo", "2026-11-27").includes("오늘의 일본어:1") && labelsOn(mixed, "eunwoo", "2026-11-26").includes("운동:1") && !labelsOn(mixed, "eunwoo", "2026-11-28").some((l) => l.startsWith("운동")) && labelsOn(mixed, "appa", "2026-11-26").includes("레슨:1"),
+        `e26=${labelsOn(mixed, "eunwoo", "2026-11-26").join()} e28=${labelsOn(mixed, "eunwoo", "2026-11-28").join()} a26=${labelsOn(mixed, "appa", "2026-11-26").join()}`,
+      );
+      const sumsOk = (["eunwoo", "appa", "mom"] as const).every((w) => rowOf(mixed, w).cells.every((c) => c.tracks.every((t) => t.key === "gym" || t.done.every((x) => x.count >= 1))));
+      add(B, "사람별: 덧붙인 종류도 개수 ≥ 1만 보인다(종류별 합 = runs — tally 하나)", sumsOk, "");
+      // 마켓 — 사람별 진도 원천
+      const m = mixed.market;
+      const has = (x: Set<string> | null | undefined, d: string) => !!x && x.has(d);
+      add(
+        B,
+        "사람별 마켓: 오늘의 일본어·생활영어·운동 원천이 사람마다 — 주인 원천엔 다른 사람 날 없음 · 은우 부상 휴식은 건너뛰는 날",
+        has(m.days["ja-daily"].byPerson?.mama, "2026-11-29") && !has(m.days["ja-daily"].days, "2026-11-29") && has(m.days["ja-daily"].byPerson?.eunwoo, "2026-11-27") &&
+          has(m.days["mom-english"].byPerson?.appa, "2026-11-26") && !has(m.days["mom-english"].days, "2026-11-26") && has(m.days["mom-english"].byPerson?.eunwoo, "2026-11-29") &&
+          has(m.days.workout.byPerson?.mama, "2026-11-29") && !has(m.days.workout.days, "2026-11-29") && has(m.days.workout.byPerson?.eunwoo, "2026-11-26") && !has(m.days.workout.byPerson?.eunwoo, "2026-11-28") && has(m.workoutSkipByPerson?.eunwoo, "2026-11-28") &&
+          m.days["eunwoo-english"].byPerson === undefined,
+        "",
+      );
+      const MS = req("../lib/market-server.ts") as typeof import("../lib/market-server");
+      const subOf = (person: string, courseId: string) => ({ id: `s-${person}-${courseId}`, person, courseId, planDays: 30, startDay: "2026-11-25", status: "active", createdAt: "2026-11-25T00:00:00.000Z", stoppedAt: null, completedOn: null, doneDays: null }) as never;
+      const mamaJa = MS.marketDaysFor(subOf("mama", "ja-daily"), m);
+      const appaJa = MS.marketDaysFor(subOf("appa", "ja-daily"), m);
+      add(B, "사람별 마켓: marketDaysFor는 구독한 사람의 원천 — 엄마 구독은 엄마 회차, 아빠 구독은 아빠 회차 · 운동 건너뛸 날도 사람별", has(mamaJa, "2026-11-29") && !has(mamaJa, "2026-11-28") && has(appaJa, "2026-11-28") && !has(appaJa, "2026-11-29") && has(MS.marketSkipFor(subOf("eunwoo", "workout"), m), "2026-11-28") && !has(MS.marketSkipFor(subOf("appa", "workout"), m), "2026-11-28"), "");
+      // 엄마 트랙 생성 — 블록이 없어도 그 사람 기록(운동)이 있으면 생긴다(OR로만 덧붙임)
+      const noBlock = await asmOf({ hasMomContent: async () => false, listMomLessons: async () => [], listMomTests: async () => [], listWorkoutCycles: async () => [cyc("wm", "mama", "2026-11-26", ["2026-11-29"])] });
+      const noBlockNone = await asmOf({ hasMomContent: async () => false, listMomLessons: async () => [], listMomTests: async () => [] });
+      add(B, "사람별: 엄마 트랙은 블록이 없어도 엄마 운동 기록이 있으면 생긴다 · 아무 기록 없으면 그대로 없음", noBlock.body.mom !== null && noBlockNone.body.mom === null, "");
+      // 아빠 규칙 불변 — 엄마·은우 기록이 늘어도 아빠 사람 판정(어학 + 운동 둘 다)은 그대로
+      const withOthersOnly = await asmOf({
+        listWorkoutCycles: async () => [...appaGym, cyc("wm", "mama", "2026-11-26", ["2026-11-29"])],
+        listJaDailySessions: async () => [...(await listOf("listJaDailySessions")), dailyDone("2026-11-29", "mama")],
+      });
+      add(B, "사람별: 아빠 규칙 불변 — 다른 사람 기록만 늘면 아빠 칸(appaPerson·appaLanguage·appaWorkout·주간 줄) 바이트 그대로", JSON.stringify([withOthersOnly.body.appaPerson, withOthersOnly.body.appaLanguage, withOthersOnly.body.appaWorkout, withOthersOnly.body.week.rows.appa]) === JSON.stringify([base0.body.appaPerson, base0.body.appaLanguage, base0.body.appaWorkout, base0.body.week.rows.appa]), "");
+      // 오늘 라벨(QA common_person_1 P2-1) — 다른 사람 기록이 그 트랙 오늘 라벨이 될 때 접두가 겹치지 않는다
+      const todayLbl = await asmOf({
+        listWorkoutCycles: async () => [...appaGym, cyc("we", "eunwoo", "2026-11-26", [today])],
+        listAllVocabQuizzes: async () => (await listOf("listAllVocabQuizzes")).filter((q) => !String(q.startedAt).startsWith(today)),
+        listJaDailySessions: async () => [...(await listOf("listJaDailySessions")), dailyDone(today, "mama")],
+        listMomLessons: async () => [...(await listOf("listMomLessons")), lessonDone(today, "appa")],
+      });
+      const lm = todayLbl.body.mom?.todayLabel ?? null;
+      const le = todayLbl.body.eunwoo.todayLabel;
+      const la = todayLbl.body.appaLanguage.todayLabel;
+      const noDup = [lm, le, la].every((l) => l !== null && !/(.+ · )\1/.test(`${l} · `.replace(/ · $/, " · ")) && !/오늘의 일본어 · 오늘의 일본어|생활영어 · 생활영어|운동 · 운동/.test(l));
+      add(B, "사람별 오늘 라벨: 엄마 `오늘의 일본어 · Day n` · 은우 `운동 · {엔진 라벨}` · 아빠 `생활영어 · 레슨` — 접두 중복 없음", lm === "오늘의 일본어 · Day 2" && !!le && le.startsWith("운동 · Day ") && la === "생활영어 · 레슨" && noDup, `mom=${lm} eunwoo=${le} appa=${la}`);
+      // 모르는 person 값은 누구 것도 아니다(주인으로 접지 않는다)
+      const typo = await asmOf({ listWorkoutCycles: async () => appaGym, listJaDailySessions: async () => [...(await listOf("listJaDailySessions")), dailyDone("2026-11-29", "grandma")] });
+      add(B, "사람별: 모르는 person 값(오타)은 누구 판정에도 안 들어간다", JSON.stringify(typo.body) === JSON.stringify(base0.body), "");
     }
     console.error = errLog;
     add(B, "배선: 추가 읽기 없음 — recent 조립 구간에 store 호출 0", !/store\./.test(src("lib/streak-server.ts").split("최근 7일 · 날짜별 이유 · 어제 한 줄(§17-12) — 설명만")[1] ?? "store."), "");

@@ -19,6 +19,8 @@ import { createMicKeeper, MIC_CHECK_GUM_TIMEOUT_MS, MIC_ERROR_KO, MicError, setA
 import { speakQueue, unlockSpeechPlayback, type SpeakQueueItem } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 import { toeicAudioBaseType, toeicAudioFileName } from "@/lib/toeic-attempt-contract";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 
 type Stage = 0 | 1 | 2 | 3 | 4;
 interface SpeakItem { id: string; en: string; ko: string; chunks: string[]; frameText?: string }
@@ -30,6 +32,8 @@ export interface MomLessonRunnerProps {
   explainKo: string | null;
   speak: SpeakItem[];
   listen: ListenItem[];
+  /** 누구의 레슨인가(SPEC §29-8 5) — 서버 페이지가 넘긴다. 생략 = 주인(엄마) 옛 경로. 저장은 helper(personFetch)로 `?person=` */
+  view?: PersonView;
 }
 
 type Step = "frame" | "listen" | "shadow" | "check" | "dialog" | "done";
@@ -84,7 +88,8 @@ function FrameText({ text }: { text: string }) {
 
 const BIG = { minHeight: 56 } as const;
 
-export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak, listen }: MomLessonRunnerProps) {
+export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak, listen, view = ownerView("mom") }: MomLessonRunnerProps) {
+  const person = view.person;
   const steps: Step[] = [...(frame ? (["frame"] as const) : []), "listen", "shadow", "check", ...(listen.length > 0 ? (["dialog"] as const) : []), "done"];
   const [step, setStep] = useState<Step>(steps[0]);
   const [playing, setPlaying] = useState(false);
@@ -189,7 +194,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
     };
     setSaveState("saving");
     try {
-      const res = await fetch("/api/mom/lessons", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(rec) });
+      const res = await personFetch(person, "/api/mom/lessons", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(rec) });
       const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
       if (!res.ok || !data?.ok) throw new Error(`save ${res.status}`);
       setSaveState("saved");
@@ -197,7 +202,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
     } catch {
       setSaveState("error");
     }
-  }, [lesson.id, speak]);
+  }, [lesson.id, speak, person]);
 
   const goTo = useCallback(
     (next: Step) => {
@@ -288,7 +293,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
     let status = 0;
     let data: { ok?: boolean; text?: string } | null = null;
     try {
-      const res = await fetch("/api/mom/transcribe", { method: "POST", body: fd, signal: ac.signal });
+      const res = await personFetch(person, "/api/mom/transcribe", { method: "POST", body: fd, signal: ac.signal });
       status = res.status;
       data = (await res.json().catch(() => null)) as { ok?: boolean; text?: string } | null;
     } catch {
@@ -593,7 +598,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
             <>
               <p className="text-3xl font-bold">오늘 레슨 끝! 🔥</p>
               <p className="t-body mt-2 text-ink-2">정말 잘했어요. 내일 또 만나요.</p>
-              <Link href="/mom" className="u-btn u-btn-primary mt-6 w-full text-lg" style={BIG}>
+              <Link href={areaHref(view, "/mom")} className="u-btn u-btn-primary mt-6 w-full text-lg" style={BIG}>
                 홈으로
               </Link>
             </>

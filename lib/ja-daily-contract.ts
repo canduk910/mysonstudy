@@ -32,6 +32,7 @@ import {
   type JaDailyWord,
 } from "./ja-daily-content";
 import type { JaDailyContentIndex, JaDailySession } from "./ja-daily-plan";
+import { AREA_OWNER, personOfRecord, type Person } from "./person-scope";
 
 // ---------------------------------------------------------------------------
 // 저장 레코드
@@ -82,6 +83,11 @@ export interface JaDailySessionRecord {
   vocabAnswers: { wordId: string; mode: JaDailyVocabMode; correct: boolean }[];
   /** choice는 1부터. 청해 문제1·2처럼 스스로 확인하는 문항은 choice·correct 둘 다 null */
   examAnswers: { itemId: string; choice: number | null; correct: boolean | null }[];
+  /**
+   * 누가 한 회차인가(SPEC §29-1) — **없으면 영역 주인(아빠)**. 저장 본문(zod)에는 없고 서버가 `?person=`로 정해 붙인다.
+   * 저장소는 레코드를 통째로 저장·읽으므로(필드별 재조립 없음) 이 필드가 그대로 산다.
+   */
+  person?: Person;
 }
 
 export interface JaDailyImportCounts {
@@ -232,14 +238,18 @@ function canonicalJson(v: unknown): string {
 export function decideJaDailySave(
   rec: Pick<JaDailySessionRecord, "id" | "n" | "replay"> & Partial<JaDailySessionRecord>,
   existing: readonly JaDailySessionRecord[],
+  /** 누구의 회차인가(§29-8 3·Codex 10) — 진도·replay 판정은 그 사람 기록만. 생략 = 주인(아빠) */
+  person: Person = AREA_OWNER["ja-daily"],
 ): JaDailySaveDecision {
   const same = existing.find((r) => r.id === rec.id);
   if (same) {
-    const fields = Object.keys(rec) as (keyof JaDailySessionRecord)[];
+    // 같은 id가 다른 사람 기록이면 충돌(남의 기록을 reused로 돌려주지 않는다)
+    if (personOfRecord(same, "ja-daily") !== person) return { kind: "conflict" };
+    const fields = (Object.keys(rec) as (keyof JaDailySessionRecord)[]).filter((k) => k !== "person");
     const equal = fields.every((k) => canonicalJson(rec[k]) === canonicalJson(same[k]));
     return equal ? { kind: "reused", record: same } : { kind: "conflict" };
   }
-  const progress = existing.filter((r) => !r.replay);
+  const progress = existing.filter((r) => !r.replay && personOfRecord(r, "ja-daily") === person);
   const next = progress.reduce((m, r) => Math.max(m, r.n), 0) + 1;
   if (rec.replay) return progress.some((r) => r.n === rec.n) ? { kind: "ok" } : { kind: "replay_not_done" };
   return rec.n <= next ? { kind: "ok" } : { kind: "ahead", next };
@@ -364,7 +374,7 @@ export interface JaDailyIndexOk {
   /** finishedAt 오름차순 */
   records: JaDailyRecordSummary[];
 }
-export type JaDailyIndexResponse = JaDailyIndexOk | { ok: false; error: "load_failed"; messageKo: string };
+export type JaDailyIndexResponse = JaDailyIndexOk | { ok: false; error: "load_failed" | "invalid_input"; messageKo: string };
 
 /** 회차 n의 칸별 내용 — GET /api/japanese/daily/session/[n] */
 export interface JaDailyMockItemView {

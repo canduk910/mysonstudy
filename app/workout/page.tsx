@@ -14,14 +14,12 @@
  *    (store를 읽는 모든 페이지의 관용구). "오늘"은 서버(Cloud Run UTC)에서 lib/kst로만 계산한다 — 렌더 중 클라이언트 시계 금지.
  * 잠금: `proxy.ts`가 허용목록 밖을 전부 막으므로 `/workout`·`/api/workout`도 자동으로 PIN 게이트 안이다.
  * 디자인: 헤더는 app/japanese/page.tsx 관용구(`u-navbtn` "← 과목 선택" + 제목 + 한 줄 소개).
+ * 주인(아빠) 옛 경로 — 몸통은 사람 경로(`/{사람}/workout`, SPEC §29-8 1·5)와 같은 WorkoutBody(그 사람 사이클만).
  */
 
 import type { Metadata } from "next";
-import Link from "next/link";
-import WorkoutView from "@/components/workout-view";
-import { kstTodayString, shiftDateString } from "@/lib/kst";
-import { getStore } from "@/lib/store";
-import { pickActiveWorkoutCycle, snapshot, workoutHistory, workoutJournal } from "@/lib/workout";
+import { WorkoutBody } from "@/components/area-pages/workout-pages";
+import { ownerView } from "@/lib/person-scope";
 
 export const dynamic = "force-dynamic";
 
@@ -31,31 +29,5 @@ export const metadata: Metadata = {
 };
 
 export default async function WorkoutPage() {
-  const today = kstTodayString();
-  const cycles = await getStore().listWorkoutCycles();
-  const active = pickActiveWorkoutCycle(cycles);
-
-  return (
-    <main className="mx-auto max-w-2xl px-4 pb-16 pt-6">
-      <header className="mb-6">
-        <div className="flex items-center justify-between gap-3">
-          <Link href="/appa" className="u-navbtn">
-            ← 과목 선택
-          </Link>
-        </div>
-        <h1 className="t-book-title mt-4">💪 아빠의 운동</h1>
-        <p className="t-lead mt-1">
-          러시안 파이터 풀업·푸시업 사다리 — 오늘 할 세트를 계산해 주고, 기록하면 다음 날을 정해요.
-        </p>
-      </header>
-
-      <WorkoutView
-        today={today}
-        tomorrow={shiftDateString(today, 1)}
-        snapshot={active ? snapshot(active, today) : null}
-        history={workoutHistory(cycles)}
-        log={workoutJournal(cycles, today)}
-      />
-    </main>
-  );
+  return <WorkoutBody view={ownerView("workout")} />;
 }

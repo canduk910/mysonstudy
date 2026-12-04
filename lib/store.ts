@@ -78,7 +78,8 @@ import type {
   WorkoutInjuryRest,
   WorkoutRm,
 } from "./workout";
-import { decideInjury, decideLog, decideStart, decideUndo, normalizeWorkoutCycle } from "./workout";
+import { decideInjury, decideLog, decideStart, decideUndo, isWorkoutCycleOf, normalizeWorkoutCycle } from "./workout";
+import { AREA_OWNER, type Person } from "./person-scope";
 // 아빠의 영어(토익스피킹, docs/harness/toeic.md §7) — 하위 타입의 단일 정의처는 lib/ai/toeic/schemas(**타입만** import).
 // 정규화는 두 백엔드 공유 단일 정의처(lib/toeic-normalize.ts), 포인트 병합은 순수 함수(lib/ai/toeic/points.ts)를 부른다
 // — 둘 다 openai를 끌고 오지 않는다(zod만). 시험 모드 유니온은 클라이언트 안전 순수 모듈 lib/toeic-quiz.ts가 정의처다.
@@ -172,7 +173,7 @@ import {
   type ToeicFrameDrillSessionRecord,
 } from "./toeic-frame-drill-record";
 import { islandEntryData, normalizeToeicIslandEntry, sortIslandEntries, type ToeicIslandEntry } from "./toeic-island";
-import { decideReview, normalizeReviewSchedule, type DecideReviewInput, type DecideReviewResult, type ReviewArea, type ReviewScheduleRecord } from "./review-schedule";
+import { REVIEW_AREA_OWNER, decideReview, normalizeReviewSchedule, reviewPersonOf, type DecideReviewInput, type DecideReviewResult, type ReviewArea, type ReviewScheduleRecord } from "./review-schedule";
 import { isPushPerson, type PushKind, type PushPerson, type PushPrefs } from "./push-contract";
 import { normalizeRestAlertRecord, type WorkoutRestAlertRecord } from "./workout-rest-alert";
 // 엄마의 생활영어(설계 §6) — 계약·결정의 단일 정의처는 순수 모듈 lib/mom-contract.ts(store → 계약 한 방향)
@@ -1370,14 +1371,14 @@ export interface StudyStore {
    */
   startWorkoutCycle(input: StartWorkoutInput): Promise<StartWorkoutResult>;
   /** 오늘 상태를 다시 계산·대조한 뒤 사건 append(date·at·reps는 서버 계산), rev+1. append라 prod-guard 없음. */
-  logWorkoutEvent(cycleId: string, input: LogWorkoutInput): Promise<WorkoutMutationResult>;
+  logWorkoutEvent(cycleId: string, input: LogWorkoutInput, person?: Person): Promise<WorkoutMutationResult>;
   /** 활성 사이클의 마지막 사건 제거, rev+1. **prod-guard**(Firestore에서만, 첫 줄 — `undoWorkoutEvent`). */
-  undoWorkoutEvent(cycleId: string, input: UndoWorkoutInput): Promise<WorkoutMutationResult>;
+  undoWorkoutEvent(cycleId: string, input: UndoWorkoutInput, person?: Person): Promise<WorkoutMutationResult>;
   /**
    * 부상 휴식 시작·끝(§19-10) — 판정 `decideInjury`와 쓰기를 한 원자 단위로, 성공하면 rev+1. 결과는 기록·취소와 같은 모양.
    * prod-guard 없음 — 같은 날 시작-끝(항목 제거)도 가족 기록을 잃는 것이 아니라 같은 날 자기 입력을 되돌리는 것이다.
    */
-  setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput): Promise<WorkoutMutationResult>;
+  setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput, person?: Person): Promise<WorkoutMutationResult>;
 
   // ---- 아빠의 영어(토익스피킹) — toeicSets·toeicQuizzes·toeicMocks·toeicImages·toeicAttempts (docs/harness/toeic.md §7) ----
   // 은우·일본어 컬렉션과 섞지 않는다. 삭제(세트·모의고사)는 Firestore에서 prod-guard, 딸린 문서 먼저·본 문서 마지막.
@@ -2910,10 +2911,11 @@ class JsonFileStore implements BookCardStore {
     });
   }
 
-  async logWorkoutEvent(cycleId: string, input: LogWorkoutInput): Promise<WorkoutMutationResult> {
+  async logWorkoutEvent(cycleId: string, input: LogWorkoutInput, person: Person = AREA_OWNER.workout): Promise<WorkoutMutationResult> {
     return this.mutate((db): WorkoutMutationResult => {
       const current = db.workoutCycles.find((c) => c.id === cycleId);
-      if (!current) return { status: "not_found" };
+      // 다른 사람의 사이클은 없는 것으로 본다(SPEC §29-8 1 — 판정과 같은 원자 단위 안에서)
+      if (!current || !isWorkoutCycleOf(current, person)) return { status: "not_found" };
       const r = decideLog(current, input);
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
@@ -2922,10 +2924,10 @@ class JsonFileStore implements BookCardStore {
     });
   }
 
-  async undoWorkoutEvent(cycleId: string, input: UndoWorkoutInput): Promise<WorkoutMutationResult> {
+  async undoWorkoutEvent(cycleId: string, input: UndoWorkoutInput, person: Person = AREA_OWNER.workout): Promise<WorkoutMutationResult> {
     return this.mutate((db): WorkoutMutationResult => {
       const current = db.workoutCycles.find((c) => c.id === cycleId);
-      if (!current) return { status: "not_found" };
+      if (!current || !isWorkoutCycleOf(current, person)) return { status: "not_found" };
       const r = decideUndo(current, input);
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
@@ -2934,11 +2936,11 @@ class JsonFileStore implements BookCardStore {
     });
   }
 
-  async setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput): Promise<WorkoutMutationResult> {
+  async setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput, person: Person = AREA_OWNER.workout): Promise<WorkoutMutationResult> {
     // 판정과 쓰기를 한 mutate 안에서(§19-10) — 연타·두 탭이 같은 rev로 둘 다 통과하지 않게. prod-guard 없음(append·같은 날 정정).
     return this.mutate((db): WorkoutMutationResult => {
       const current = db.workoutCycles.find((c) => c.id === cycleId);
-      if (!current) return { status: "not_found" };
+      if (!current || !isWorkoutCycleOf(current, person)) return { status: "not_found" };
       const r = decideInjury({ ...input, record: current });
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
@@ -3549,8 +3551,10 @@ class JsonFileStore implements BookCardStore {
 
   async applyReviewOutcome(input: DecideReviewInput): Promise<DecideReviewResult> {
     // 판정과 쓰기가 한 mutate(큐 직렬화) — 두 탭·연타가 같은 항목을 같은 날 두 번 적용하지 못한다(뒤 요청은 already_today)
+    // 사람별(SPEC §29-8 4) — 같은 항목도 사람마다 따로. person 생략 = 영역 주인(옛 호출)
+    const who = input.person ?? REVIEW_AREA_OWNER[input.area];
     return this.mutate((db) => {
-      const i = db.reviewSchedules.findIndex((r) => r.itemKey === input.itemKey && r.area === input.area);
+      const i = db.reviewSchedules.findIndex((r) => r.itemKey === input.itemKey && r.area === input.area && reviewPersonOf(r) === who);
       const decision = decideReview(i >= 0 ? db.reviewSchedules[i] : null, input);
       if (decision.kind === "applied") {
         if (i >= 0) db.reviewSchedules[i] = decision.record;

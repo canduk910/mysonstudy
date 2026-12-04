@@ -22,8 +22,10 @@ export function marketDaysFor(sub: StreakSubscriptionRecord, src: MarketDaySourc
   if (!src) return null;
   if (sub.courseId === "en-talk") return src.enTalkBySubscription ? (src.enTalkBySubscription.get(sub.id) ?? new Set()) : null;
   const w = src.days[sub.courseId];
-  if (w.person !== sub.person) return new Set(); // 카탈로그 대상 밖(정상 데이터엔 없다)
-  return w.days;
+  if (w.person === sub.person) return w.days;
+  // 주인 아닌 사람(§29-4) — 그 사람 원천. 없으면 카탈로그 대상 밖(정상 데이터엔 없다)
+  const mine = w.byPerson?.[sub.person];
+  return mine === undefined ? new Set() : mine;
 }
 
 /** 스트릭 조립 → 마켓 입력(던지면 null — 진행 중 구독은 모름) */
@@ -38,7 +40,9 @@ export async function loadMarketDays(store: StudyStore, today: string): Promise<
 
 /** 연속에서 건너뛸 날(운동 부상 휴식) */
 export function marketSkipFor(sub: StreakSubscriptionRecord, src: MarketDaySource | null): Set<string> | null {
-  return sub.courseId === "workout" && src ? src.workoutSkipDays : null;
+  if (sub.courseId !== "workout" || !src) return null;
+  if (sub.person === src.days.workout.person) return src.workoutSkipDays;
+  return src.workoutSkipByPerson?.[sub.person] ?? null;
 }
 
 export function viewOf(sub: StreakSubscriptionRecord, src: MarketDaySource | null, today: string): MarketSubscriptionView {

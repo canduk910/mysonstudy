@@ -222,7 +222,8 @@ import {
 } from "./ai/toeic/guide-import";
 import { decodeToeicGuideFromFirestore, encodeToeicGuideForFirestore } from "./toeic-firestore-codec";
 // 아빠의 운동(§19-4) — 판정·정규화는 파일 백엔드(store.ts)와 **같은 순수 함수**라 두 백엔드가 안 갈린다(런타임 의존성 ./kst뿐).
-import { decideInjury, decideLog, decideStart, decideUndo, normalizeWorkoutCycle, type WorkoutCycleRecord } from "./workout";
+import { decideInjury, decideLog, decideStart, decideUndo, isWorkoutCycleOf, normalizeWorkoutCycle, type WorkoutCycleRecord } from "./workout";
+import { AREA_OWNER, type Person } from "./person-scope";
 // 단어장 보강(V3) 저장이 받는 완성형 entry 타입 — store는 VocabEntry를 재수출하지 않는다.
 import type { VocabEnrichItem, VocabEntry } from "./ai/english/vocabbook-schemas";
 // 보강 결과를 트랜잭션 안의 현재 entries에 얹는 순수 함수 — file 백엔드와 같은 함수(2026-11-25 경합 정리).
@@ -1520,13 +1521,15 @@ export class FirestoreStore implements StudyStore {
     });
   }
 
-  async logWorkoutEvent(cycleId: string, input: LogWorkoutInput): Promise<WorkoutMutationResult> {
+  async logWorkoutEvent(cycleId: string, input: LogWorkoutInput, person: Person = AREA_OWNER.workout): Promise<WorkoutMutationResult> {
     // 기록(append)은 가드 대상이 아니다(§19-4) — 되돌리기(undo)만 가드한다.
     const ref = this.workoutCycles().doc(cycleId);
     return getDb().runTransaction(async (tx): Promise<WorkoutMutationResult> => {
       const snap = await tx.get(ref);
       if (!snap.exists) return { status: "not_found" };
       const current = toWorkoutCycle(snap.id, snap.data()!);
+      // 다른 사람의 사이클은 없는 것으로 본다(SPEC §29-8 1 — 트랜잭션 안에서)
+      if (!isWorkoutCycleOf(current, person)) return { status: "not_found" };
       const r = decideLog(current, input);
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
@@ -1536,7 +1539,7 @@ export class FirestoreStore implements StudyStore {
     });
   }
 
-  async undoWorkoutEvent(cycleId: string, input: UndoWorkoutInput): Promise<WorkoutMutationResult> {
+  async undoWorkoutEvent(cycleId: string, input: UndoWorkoutInput, person: Person = AREA_OWNER.workout): Promise<WorkoutMutationResult> {
     // 개발 환경에서 실데이터(운동 기록)를 되돌릴 수 없게 빼는 것을 막는다(2026-08-17 사고 — lib/prod-guard.ts, §19-4).
     assertDestructiveAllowed("undoWorkoutEvent");
     const ref = this.workoutCycles().doc(cycleId);
@@ -1544,6 +1547,8 @@ export class FirestoreStore implements StudyStore {
       const snap = await tx.get(ref);
       if (!snap.exists) return { status: "not_found" };
       const current = toWorkoutCycle(snap.id, snap.data()!);
+      // 다른 사람의 사이클은 없는 것으로 본다(SPEC §29-8 1 — 트랜잭션 안에서)
+      if (!isWorkoutCycleOf(current, person)) return { status: "not_found" };
       const r = decideUndo(current, input);
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
@@ -1552,13 +1557,15 @@ export class FirestoreStore implements StudyStore {
     });
   }
 
-  async setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput): Promise<WorkoutMutationResult> {
+  async setWorkoutInjury(cycleId: string, input: SetWorkoutInjuryInput, person: Person = AREA_OWNER.workout): Promise<WorkoutMutationResult> {
     // 부상 휴식 시작·끝(§19-10) — 가드 대상이 아니다(append·같은 날 자기 입력 정정). 읽기·판정·쓰기를 한 트랜잭션으로.
     const ref = this.workoutCycles().doc(cycleId);
     return getDb().runTransaction(async (tx): Promise<WorkoutMutationResult> => {
       const snap = await tx.get(ref);
       if (!snap.exists) return { status: "not_found" };
       const current = toWorkoutCycle(snap.id, snap.data()!);
+      // 다른 사람의 사이클은 없는 것으로 본다(SPEC §29-8 1 — 트랜잭션 안에서)
+      if (!isWorkoutCycleOf(current, person)) return { status: "not_found" };
       const r = decideInjury({ ...input, record: current });
       if (r.status !== "ok") return { status: r.status, record: current };
       const next = normalizeWorkoutCycle(r.next);
@@ -2341,7 +2348,8 @@ export class FirestoreStore implements StudyStore {
   }
 
   async applyReviewOutcome(input: DecideReviewInput): Promise<DecideReviewResult> {
-    const ref = this.reviewSchedules().doc(reviewDocId(input.area, input.itemKey));
+    // 사람별 문서 id(SPEC §29-8 4) — 주인(또는 person 생략)은 옛 id, 다른 사람은 사람 접미 id
+    const ref = this.reviewSchedules().doc(reviewDocId(input.area, input.itemKey, input.person));
     return getDb().runTransaction(async (tx): Promise<DecideReviewResult> => {
       const snap = await tx.get(ref);
       const prev = snap.exists ? normalizeReviewSchedule(snap.data()) : null;

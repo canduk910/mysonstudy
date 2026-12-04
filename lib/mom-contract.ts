@@ -3,13 +3,22 @@
  */
 import { z } from "zod";
 import { momBlockHash, type MomBlock, type MomImportFile } from "./mom-content";
+import type { Person } from "./person-scope";
 
 export const MOM_VERDICTS = ["pass", "close", "retry", "skipped"] as const;
 export type MomVerdict = (typeof MOM_VERDICTS)[number];
 export const MOM_VERDICT_KO: Record<MomVerdict, string> = { pass: "맞음", close: "아깝다", retry: "다시", skipped: "넘어감" };
 
 export interface MomCheck { sentenceId: string; verdict: MomVerdict; transcript: string | null; hintLevel: 0 | 1 | 2 | 3 }
-export interface MomLessonRecord { id: string; lessonId: string; startedAt: string; finishedAt: string | null; checks: MomCheck[] }
+export interface MomLessonRecord {
+  id: string;
+  lessonId: string;
+  startedAt: string;
+  finishedAt: string | null;
+  checks: MomCheck[];
+  /** 누가 한 레슨인가(SPEC §29-1) — 없으면 영역 주인(엄마). 저장 본문(zod)에는 없고 서버가 `?person=`로 붙인다 */
+  person?: Person;
+}
 export interface MomTestItem { sentenceId: string; verdict: MomVerdict; transcript: string | null; recorded: boolean }
 export interface MomTestRecord {
   id: string;
@@ -18,6 +27,8 @@ export interface MomTestRecord {
   finishedAt: string | null;
   items: MomTestItem[];
   summaryKo: { goodKo: string; fixKo: string } | null;
+  /** 누가 본 테스트인가(SPEC §29-1) — 없으면 영역 주인(엄마). 서버가 `?person=`로 붙인다 */
+  person?: Person;
 }
 export interface MomBlockRecord extends MomBlock { presetKey: string; hash: string; importedAt: string }
 export interface MomImportResult { created: string[]; updated: string[]; unchanged: string[] }

@@ -46,6 +46,8 @@ import {
   pickActiveWorkoutCycle,
   workoutHistory,
   normalizeWorkoutCycle,
+  workoutCyclesOf,
+  isWorkoutCycleOf,
   normalizeWorkoutEvent,
   workoutKeptDays,
   workoutStreakTodayLabel,
@@ -152,6 +154,8 @@ import {
   REST_ALERT_URL,
   restAlertLabel,
   restAlertMessage,
+  restAlertPushPerson,
+  restAlertUrlFor,
   restAlertVisibilityAction,
   restNowPlayingText,
   type WorkoutRestAlertRecord,
@@ -2860,7 +2864,8 @@ scenario("휴식 알림", "입력 검증", () => {
   add("휴식 알림", "거부 — 0ms·15분 초과·빈 라벨·61자·setNo 6·소수·문자열 시간·순번 없음/0/소수/문자열·모르는 op·null", bad.every((x) => !x), S(bad));
   add("휴식 알림", "15분 정각·취소(순번 있음)는 통과", parseRestAlertRequest({ op: "schedule", remainingMs: 15 * 60_000, label: "a", setNo: 5, seq: 2 }).ok && parseRestAlertRequest({ op: "cancel", seq: 3 }).ok, "");
   const t = parseRestAlertTask({ person: "appa", token: "t", rev: 2, kind: "end", at: 5 });
-  add("휴식 알림", "태스크 본문 — 정상 통과 · 사람 appa 밖·rev 0·kind 모름 거부", t !== null && parseRestAlertTask({ person: "mom", token: "t", rev: 2, kind: "end", at: 5 }) === null && parseRestAlertTask({ person: "appa", token: "t", rev: 0, kind: "end", at: 5 }) === null && parseRestAlertTask({ person: "appa", token: "t", rev: 1, kind: "x", at: 5 }) === null, S(t));
+  // 사람별 기록(SPEC §29-8 8) — 세션 화면 사람의 알림 대상(appa·mom·eunwoo)을 받는다. 그 밖은 거부
+  add("휴식 알림", "태스크 본문 — 정상 통과 · 사람 appa·mom·eunwoo 밖·rev 0·kind 모름 거부", t !== null && parseRestAlertTask({ person: "mom", token: "t", rev: 2, kind: "end", at: 5 }) !== null && parseRestAlertTask({ person: "eunwoo", token: "t", rev: 2, kind: "end", at: 5 }) !== null && parseRestAlertTask({ person: "mama", token: "t", rev: 2, kind: "end", at: 5 }) === null && parseRestAlertTask({ person: "grandma", token: "t", rev: 2, kind: "end", at: 5 }) === null && parseRestAlertTask({ person: "appa", token: "t", rev: 0, kind: "end", at: 5 }) === null && parseRestAlertTask({ person: "appa", token: "t", rev: 1, kind: "x", at: 5 }) === null, S(t));
 });
 
 scenario("휴식 알림", "화면 판정(숨김·보임)", () => {
@@ -2909,7 +2914,8 @@ scenario("휴식 알림", "배선(소스)", () => {
   const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
   const mod = read("../lib/workout-rest-alert.ts");
   const froms = [...mod.matchAll(/^import[\s\S]*?from\s+"([^"]+)";/gm)].map((m) => m[1]);
-  add("휴식 알림", "lib/workout-rest-alert.ts import는 ./workout-voice·./workout(타입)뿐", eq(froms, ["./workout-voice", "./workout"]) && /import type \{ WorkoutStep \} from "\.\/workout"/.test(mod), S(froms));
+  // 사람별 기록(§29-8 8)으로 사람 타입 둘(./push-contract·./person-area)이 더해졌다 — 둘 다 **타입만**(런타임 import는 그대로 ./workout-voice뿐)
+  add("휴식 알림", "lib/workout-rest-alert.ts import는 ./workout-voice·./workout(타입)·사람 타입 둘(타입)뿐", eq(froms, ["./workout-voice", "./workout", "./push-contract", "./person-area"]) && /import type \{ WorkoutStep \} from "\.\/workout"/.test(mod) && /import type \{ PushPerson \} from "\.\/push-contract"/.test(mod) && /import type \{ Person \} from "\.\/person-area"/.test(mod), S(froms));
   const fire = read("../app/api/push/workout-rest/fire/route.ts");
   add(
     "휴식 알림",
@@ -2926,7 +2932,7 @@ scenario("휴식 알림", "배선(소스)", () => {
   add(
     "휴식 알림",
     "세션 화면 — visibilitychange·pagehide에 순수 판정 · 예약은 keepalive · 마운트·언마운트 취소",
-    /restAlertVisibilityAction\(/.test(sess) && /"pagehide"/.test(sess) && /op: "schedule"[\s\S]{0,200}?, true\)/.test(sess) && (sess.match(/op: "cancel"/g) ?? []).length >= 3,
+    /restAlertVisibilityAction\(/.test(sess) && /"pagehide"/.test(sess) && /op: "schedule"[\s\S]{0,200}?, true, person\)/.test(sess) && (sess.match(/op: "cancel"/g) ?? []).length >= 3,
     "",
   );
   add(
@@ -3683,6 +3689,52 @@ scenario(B14, "배선(소스)", () => {
       /\(v\.skip \?\? null\) === m\.skip/.test(sess) && /durationSec, skip \}/.test(sess) && !/supersetSteps\(/.test(code(sess)),
     "",
   );
+});
+
+// ---------------------------------------------------------------------------
+// 사람별 기록(SPEC §29-1·§29-8 1·8) — 사이클 사람 · 판정은 그 사람 사이클만 · 휴식 알림 대상 · 기기 저장 키
+// ---------------------------------------------------------------------------
+const BP = "사람별";
+const PERSONS_ALL = ["appa", "mama", "eunwoo"] as const;
+scenario(BP, "사이클 사람·판정 분리", () => {
+  const input = { rm: { pullup: 13, pushup: 20 }, startDate: dt(1), expectedActiveCycleId: null, todayKst: D0, nowIso: nowIsoFor(D0) };
+  const appaActive = newCycle({ id: "a1", cycleNo: 3 });
+  // 엄마가 처음 시작 — 아빠 활성 사이클을 보지도 닫지도 않는다(활성 없음 기준 · cycleNo 1 · 쓰기는 새 사이클 하나)
+  const m = decideStart([appaActive], { ...input, person: "mama" }, "m1");
+  add(BP, "decideStart — 엄마 시작은 아빠 활성 사이클을 닫지 않는다(그 사람 사이클만 · cycleNo 1 · 새 사이클에 person)", m.status === "ok" && m.mode === "created" && m.record.cycleNo === 1 && m.closed === null && m.writes.length === 1 && m.writes[0].id === "m1" && m.record.person === "mama", m.status === "ok" ? S({ closed: m.closed, writes: m.writes.map((w) => w.id), person: m.record.person }) : S(m));
+  // 엄마가 아빠 활성 id를 기대값으로 보내면 conflict(엄마 기준 활성은 없다)
+  const mc = decideStart([appaActive], { ...input, person: "mama", expectedActiveCycleId: "a1" }, "m2");
+  add(BP, "decideStart — 다른 사람 활성 id를 기대값으로 보내면 conflict(activeCycleId null)", mc.status === "conflict" && mc.activeCycleId === null, S(mc));
+  // person 생략 = 아빠(옛 호출) — 엄마 사이클은 아빠 판정에 안 보인다
+  const mamaActive = newCycle({ id: "mm", cycleNo: 1, person: "mama" } as Partial<WorkoutCycleRecord>);
+  const a = decideStart([appaActive, mamaActive], { ...input, expectedActiveCycleId: "a1" }, "a2");
+  add(BP, "decideStart — person 생략 = 아빠 · 엄마 사이클은 닫는 목록에 없다 · 새 기록엔 person을 만들지 않는다(옛 호출 바이트 그대로)", a.status === "ok" && a.writes.every((w) => w.id !== "mm") && !("person" in a.record), a.status === "ok" ? S(a.writes.map((w) => w.id)) : S(a));
+  add(BP, "workoutCyclesOf·isWorkoutCycleOf — person 없음 = 아빠 · 모르는 값은 누구 것도 아님", eq(workoutCyclesOf([appaActive, mamaActive, { ...appaActive, id: "x", person: "grandma" } as never], "appa").map((c) => c.id), ["a1"]) && isWorkoutCycleOf(mamaActive, "mama") && !isWorkoutCycleOf(mamaActive, "appa"), "");
+  // 정규화 왕복 — person을 지킨다(빠지면 조용히 주인 것이 된다 — §19-8 교훈), 모르는 값은 버린다
+  const n1 = normalizeWorkoutCycle(JSON.parse(JSON.stringify(mamaActive)));
+  const n2 = normalizeWorkoutCycle(JSON.parse(JSON.stringify({ ...mamaActive, person: "grandma" })));
+  const n3 = normalizeWorkoutCycle(JSON.parse(JSON.stringify(appaActive)));
+  // QA common_person_1 P3 — 모르는 값을 지우면 그 사이클이 조용히 아빠 것이 된다. 그대로 남겨 누구 것도 아니게(복습과 같은 결론)
+  const n4 = normalizeWorkoutCycle(JSON.parse(JSON.stringify({ ...mamaActive, person: null })));
+  const orphanSeen = PERSONS_ALL.some((p) => isWorkoutCycleOf(n2!, p) || isWorkoutCycleOf(n4, p));
+  const orphanStart = decideStart([{ ...n2!, status: "active" }], { rm: { pullup: 13, pushup: 20 }, startDate: dt(1), expectedActiveCycleId: null, todayKst: D0, nowIso: nowIsoFor(D0) }, "a9");
+  add(BP, "정규화 왕복 — person 유지 · 모르는 값(오타·null)은 그대로 남아 누구 사이클도 아님(아빠로 접지 않음 — 아빠 시작도 그 사이클을 못 본다) · 없던 기록엔 만들지 않는다", n1?.person === "mama" && (n2?.person as unknown) === "grandma" && (n4.person as unknown) === null && !orphanSeen && orphanStart.status === "ok" && orphanStart.closed === null && orphanStart.writes.length === 1 && !!n3 && !("person" in n3), S([n1?.person, n2?.person, n4.person, orphanStart.status]));
+  // 기록·취소·부상 휴식이 그 사람 사이클만 — 두 백엔드가 원자 단위 안에서 isWorkoutCycleOf로 not_found
+  const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const store = read("../lib/store.ts");
+  const fs2 = read("../lib/store-firestore.ts");
+  add(BP, "저장소 — log·undo·injury가 원자 단위 안에서 그 사람 사이클이 아니면 not_found(파일·Firestore)", (store.match(/isWorkoutCycleOf\(current, person\)/g) ?? []).length >= 3 && (fs2.match(/isWorkoutCycleOf\(/g) ?? []).length >= 3, "");
+  const routes = ["cycle", "log", "undo", "injury"].map((r) => read(`../app/api/workout/${r}/route.ts`)).join("\n");
+  add(BP, "라우트 넷 — resolveRequestPerson(없으면 아빠 · 잘못된 값 400)", (routes.match(/resolveRequestPerson\(req, "workout"\)/g) ?? []).length === 4, "");
+});
+scenario(BP, "휴식 알림 대상·기기 저장 키", () => {
+  add(BP, "휴식 알림 — 화면 사람 → 알림 사람(엄마는 mom) · 클릭 주소는 그 사람 운동 화면(아빠는 옛 /workout)", restAlertPushPerson("appa") === "appa" && restAlertPushPerson("mama") === "mom" && restAlertPushPerson("eunwoo") === "eunwoo" && restAlertUrlFor("appa") === REST_ALERT_URL && restAlertUrlFor("mom") === "/mama/workout" && restAlertUrlFor("eunwoo") === "/eunwoo/workout", "");
+  const read = (p: string) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const sess = read("../components/workout-session.tsx");
+  const view = read("../components/workout-view.tsx");
+  const route = read("../app/api/push/workout-rest/route.ts");
+  add(BP, "세션 — 하드코딩 \"appa\" 없이 화면 사람으로 알림(thisDeviceGetsRestAlerts·예약 라우트 alertPerson)", /restAlertPushPerson\(person\)/.test(sess) && !/person: "appa"/.test(sess) && /resolveRequestPerson\(req, "workout"\)/.test(route) && /alertPerson/.test(route), "");
+  add(BP, "기기 저장 키 — 진행 중 세션은 사람별(personStorageKey — 아빠는 옛 키)", /personStorageKey\(/.test(sess) && /readSavedSession\([^)]*person\)/.test(view) && /<WorkoutSession[\s\S]{0,400}person=\{person\}/.test(view), "");
 });
 
 // ---------------------------------------------------------------------------

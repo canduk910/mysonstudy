@@ -21,6 +21,8 @@ import type {
 } from "@/lib/workout";
 import { otherExercise, RETEST_DAY, setTotals, SETS_PER_EXERCISE } from "@/lib/workout";
 import { exerciseKo, stepName } from "@/lib/workout-voice";
+import { personFetch } from "@/lib/person-fetch";
+import { AREA_OWNER, type Person } from "@/lib/person-scope";
 
 /**
  * 운동·세트 이름(`풀업`·`풀업 1세트`)의 정의처는 lib/workout-voice.ts다 — 세션 음성 안내(§19-6)가 화면 글자와 같은 이름을 읽게
@@ -292,9 +294,12 @@ export function RepsSelect({
 // 요청 — fetch → 계약 타입. 409·404면 화면은 messageKo를 보이고 router.refresh()한다(§19-5).
 // ---------------------------------------------------------------------------
 
-/** `POST /api/workout/*` — 응답 JSON이 깨졌으면 data=null(네트워크 예외는 호출부 catch로) */
-export async function postWorkout<Res>(url: string, body: unknown): Promise<{ status: number; data: Res | null }> {
-  const res = await fetch(url, {
+/**
+ * `POST /api/workout/*` — 응답 JSON이 깨졌으면 data=null(네트워크 예외는 호출부 catch로).
+ * 사람(SPEC §29-8 3): 영역 API 관문(lib/person-fetch)으로 `?person=`를 붙인다 — 생략 = 운동 주인(아빠).
+ */
+export async function postWorkout<Res>(url: string, body: unknown, person: Person = AREA_OWNER.workout): Promise<{ status: number; data: Res | null }> {
+  const res = await personFetch(person, url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),

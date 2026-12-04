@@ -19,7 +19,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import JaRuby from "@/components/ja-ruby";
 import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import type { ReviewArea, ReviewCard, ReviewErrorResponse, ReviewHintLevel, ReviewJudge, ReviewRecordResponse } from "@/lib/review-contract";
-import { reviewIntervalLabelKo, summarizeReviewResults, type ReviewRunResult } from "@/lib/review-schedule";
+import { REVIEW_AREA_OWNER, reviewIntervalLabelKo, summarizeReviewResults, type ReviewRunResult } from "@/lib/review-schedule";
+import { personFetch } from "@/lib/person-fetch";
+import type { Person } from "@/lib/person-area";
 import { speak, stopSpeaking } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 import s from "./review-runner.module.css";
@@ -90,6 +92,7 @@ export default function ReviewRunner({
   backHref,
   backLabel,
   summaryLink,
+  person,
 }: {
   area: ReviewArea;
   tone: Tone;
@@ -102,6 +105,8 @@ export default function ReviewRunner({
   backLabel: string;
   /** 끝 요약의 추가 링크(일본어 — 🤔 헷갈린 단어 모음, §23-12). 없으면 그리지 않는다 */
   summaryLink?: { href: string; label: string };
+  /** 누구의 복습인가(SPEC §29-8 4) — 사람 경로 화면이 넘긴다. 생략 = 영역 주인. 기록은 helper(personFetch)로 `?person=`를 붙여 보낸다 */
+  person?: Person;
 }) {
   usePhraseHelperBlock(); // 복습(떠올리기) 중에는 표현 도우미를 띄우지 않는다(SPEC §22-3)
   const t = TEXT[tone];
@@ -143,7 +148,7 @@ export default function ReviewRunner({
       setSaving(true);
       setError(null);
       try {
-        const res = await fetch("/api/review/record", {
+        const res = await personFetch(person ?? REVIEW_AREA_OWNER[area], "/api/review/record", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ area, itemKey: card.itemKey, hintLevel: revealed, judge }),
@@ -171,7 +176,7 @@ export default function ReviewRunner({
         setSaving(false);
       }
     },
-    [area, card, cards.length, index, revealed, saving],
+    [area, card, cards.length, index, revealed, saving, person],
   );
 
   const kidCls = tone === "kid" ? s.kid : "";

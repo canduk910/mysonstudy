@@ -107,6 +107,7 @@ import {
   WORKOUT_CAUTIONS,
 } from "./workout-shared";
 import s from "./workout-view.module.css";
+import { AREA_OWNER, type Person } from "@/lib/person-scope";
 
 export interface WorkoutViewProps {
   /** KST 오늘 `YYYY-MM-DD` — 서버 계산 */
@@ -119,6 +120,8 @@ export interface WorkoutViewProps {
   history: WorkoutHistoryRow[];
   /** 📒 운동 기록 — 모든 사이클의 사건 + 부상 휴식, 날짜 순 최신 먼저(엔진 workoutJournal, §19-8·§19-10) */
   log: WorkoutJournalRow[];
+  /** 누구의 운동인가(SPEC §29-8 1) — 서버 페이지가 넘긴다. 생략 = 주인(아빠). 요청·진행 저장·세션이 이 사람으로 */
+  person?: Person;
 }
 
 type Busy = "complete" | "fail" | "undo" | "cycle" | "injury";
@@ -162,7 +165,7 @@ function todayGoalText(t: TodayStatus, skip: WorkoutExercise | null): string | n
   }
 }
 
-export default function WorkoutView({ today, tomorrow, snapshot: snap, history, log }: WorkoutViewProps) {
+export default function WorkoutView({ today, tomorrow, snapshot: snap, history, log, person = AREA_OWNER.workout }: WorkoutViewProps) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [busy, setBusy] = useState<Busy | null>(null);
@@ -239,11 +242,11 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
   // 오늘이 운동일이 아니면 남은 진행은 전부 낡은 것이다(기록됨·휴식·다른 기기 기록) → 지운다.
   useEffect(() => {
     if (mCycle === null || mRev === null || mDay === null || mTarget === null) {
-      clearSavedSession();
+      clearSavedSession(person);
       setResumeStep(null);
       return;
     }
-    const saved = readSavedSession({ cycleId: mCycle, rev: mRev, day: mDay, targetDay: mTarget, dateKst: today, skip: mSkip });
+    const saved = readSavedSession({ cycleId: mCycle, rev: mRev, day: mDay, targetDay: mTarget, dateKst: today, skip: mSkip }, person);
     setResumeStep(saved ? saved.step : null);
   }, [mCycle, mRev, mDay, mTarget, mSkip, today]);
 
@@ -277,7 +280,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
     setErrorKo(null);
     setVerify(null);
     try {
-      const { status, data } = await postWorkout<Res>(url, body);
+      const { status, data } = await postWorkout<Res>(url, body, person);
       if (data?.ok) {
         onOk?.();
         window.dispatchEvent(new CustomEvent(STREAK_REFRESH_EVENT)); // 스트릭 헤드라인 💪 운동 트랙 즉시 갱신(§17-7)
@@ -316,7 +319,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
       durationSec: null, // 세션 없이 한 기록 — 잴 수 없다(근사치로 보인다, §19-8)
       skip, // 화면이 본 쉬는 운동(§19-11) — 서버가 대조한다
     };
-    void mutate<WorkoutLogResponse>("complete", "/api/workout/log", body, () => clearSavedSession());
+    void mutate<WorkoutLogResponse>("complete", "/api/workout/log", body, () => clearSavedSession(person));
   }
 
   function logFail() {
@@ -332,7 +335,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
       skip,
     };
     void mutate<WorkoutLogResponse>("fail", "/api/workout/log", body, () => {
-      clearSavedSession();
+      clearSavedSession(person);
       setFailOpen(false);
     });
   }
@@ -356,7 +359,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
       setPanel(null);
       setInjuryNote("");
       setInjuryScope("all");
-      clearSavedSession(); // 멈춘 세션 진행은 낡은 것이다 — 복귀하면 새로 연다
+      clearSavedSession(person); // 멈춘 세션 진행은 낡은 것이다 — 복귀하면 새로 연다
     });
   }
 
@@ -407,7 +410,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
         tomorrow: sessionTomorrow,
         skip,
       };
-      const saved = readSavedSession(match);
+      const saved = readSavedSession(match, person);
       const ev = sessionOpenEvent(
         saved ? { step: saved.step, resting: saved.restEndsAt !== null && saved.restEndsAt > Date.now() } : null,
       );
@@ -430,7 +433,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
     speechRef.current?.();
     speechRef.current = null;
     // 닫아도 진행은 남는다 — 버튼 글자("이어서 하기")를 다시 맞춘다
-    setResumeStep(match ? (readSavedSession(match)?.step ?? null) : null);
+    setResumeStep(match ? (readSavedSession(match, person)?.step ?? null) : null);
   }
 
   function onSessionResult(r: SessionResult) {
@@ -1130,6 +1133,7 @@ export default function WorkoutView({ today, tomorrow, snapshot: snap, history, 
 
       {sessionOpen && match && t.kind === "workout" && (
         <WorkoutSession
+          person={person}
           match={match}
           target={t.target}
           isRepeat={t.isRepeat}

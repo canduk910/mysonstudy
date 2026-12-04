@@ -49,7 +49,7 @@ export default function AppaHubPage() {
           </span>
         </Link>
 
-        <Link href="/workout" className="u-entry u-entry-secondary">
+        <Link href="/appa/workout" className="u-entry u-entry-secondary">
           <span className="u-entry-icon" aria-hidden>
             💪
           </span>
@@ -57,6 +57,15 @@ export default function AppaHubPage() {
           <span className="u-entry-desc">
             러시안 파이터 풀업·푸시업 사다리 — 오늘 할 세트를 계산해 주고, 기록하면 다음 날을 정해요.
           </span>
+        </Link>
+
+        {/* 사람별 기록(SPEC §29-2) — 다른 가족의 코스도 아빠 경로로(기록은 아빠 것만) */}
+        <Link href="/appa/mom" className="u-entry u-entry-secondary">
+          <span className="u-entry-icon" aria-hidden>
+            💬
+          </span>
+          <span className="u-entry-title">생활영어 · 소리 블록</span>
+          <span className="u-entry-desc">엄마와 같은 소리 블록 1년 과정 — 틀로 듣고 따라 하고 말해요. 진도·기록은 아빠 것만.</span>
         </Link>
 
         {/* 🗽 매일 영어회화(SPEC §28-3) — 세 허브 모두의 과목 목록에 */}

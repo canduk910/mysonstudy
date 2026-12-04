@@ -4,14 +4,16 @@
  * 본문 `ReviewRecordRequest` { area, itemKey(`{종류}:{원본 키}`), hintLevel 0~3, judge got|unsure|forgot }.
  * 200 `ReviewRecordResponse` — outcome `applied` | `already_today`(오늘 이미 이 항목을 복습 — 아무것도 바꾸지 않았고 화면은 성공으로 본다)
  * 400 `invalid_input`(+issues — 형식·영역과 항목 키 종류 불일치) · 500 `save_failed`.
+ * `?person=`(SPEC §29-8 4): 없으면 영역 주인, 그 사람 일정에 적는다(다른 사람은 사람 접미 문서 id). 모르는 값·열리지 않은 영역은 400.
  * 판정과 쓰기는 저장소의 원자 단위 안(파일 mutate·Firestore 트랜잭션)에서 순수 함수 decideReview가 한다. 시각은 여기서 한 번만 읽는다.
  */
 
+import { personQueryRaw } from "@/lib/person-scope";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import type { ReviewErrorResponse, ReviewRecordRequest, ReviewRecordResponse } from "@/lib/review-contract";
 import { REVIEW_AREAS, REVIEW_ITEM_KEY_MAX, REVIEW_JUDGES, isReviewItemKeyOfArea } from "@/lib/review-schedule";
-import { recordReview } from "@/lib/review-server";
+import { parseReviewPerson, recordReview } from "@/lib/review-server";
 
 export const runtime = "nodejs";
 
@@ -55,8 +57,10 @@ export async function POST(req: Request) {
     );
   }
   const { area, itemKey, hintLevel, judge } = parsed.data;
+  const who = parseReviewPerson(personQueryRaw(req.url), area);
+  if (!who.ok) return json({ ok: false, error: "invalid_input", messageKo: who.messageKo }, 400);
   try {
-    const { decision, intervalDays } = await recordReview(area, itemKey, { hintLevel, judge });
+    const { decision, intervalDays } = await recordReview(area, itemKey, { hintLevel, judge }, { person: who.person });
     const r = decision.record;
     return json({ ok: true, outcome: decision.kind, judge: r.lastJudge ?? judge, step: r.step, dueOn: r.dueOn, intervalDays });
   } catch (err) {

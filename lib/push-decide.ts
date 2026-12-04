@@ -48,6 +48,11 @@ export interface PushToSend {
 }
 
 const URL_OF: Record<PushPerson, string> = { eunwoo: "/english", appa: "/appa", mom: "/mom" };
+/**
+ * 콕 찌르기·가족 알림 클릭 주소 = 받는 사람의 허브(SPEC §29-5) — 그 허브에서 자기 코스(사람 경로)를 고른다.
+ * (PERSON_HUB_HREF와 같은 값 — 알림 사람 이름(mom)이 화면 사람 이름(mama)과 달라 여기 표로 둔다. eval:streak가 대조)
+ */
+export const PUSH_HUB_URL_OF: Readonly<Record<PushPerson, string>> = { eunwoo: "/eunwoo", appa: "/appa", mom: "/mama" };
 
 export function pushText(person: PushPerson, kind: PushKind, s: PersonState, extra: { from?: PushPerson; about?: PushPerson } = {}): { title: string; body: string; url: string } {
   const kid = person === "eunwoo";
@@ -76,9 +81,9 @@ export function pushText(person: PushPerson, kind: PushKind, s: PersonState, ext
     case "repair":
       return { title: "🔁 어제를 되살릴 수 있어요", body: s.repairHint ? `${s.repairHint}.` : "오늘 두 판 하면 어제 🔥가 돌아와요.", url: URL_OF[person] };
     case "family":
-      return { title: "👪 가족 알림", body: `${PUSH_PERSON_KO[extra.about ?? "eunwoo"]}가 오늘 아직이에요.`, url: "/family" };
+      return { title: "👪 가족 알림", body: `${PUSH_PERSON_KO[extra.about ?? "eunwoo"]}가 오늘 아직이에요.`, url: PUSH_HUB_URL_OF[person] };
     case "poke":
-      return { title: `👉 ${PUSH_PERSON_KO[extra.from ?? "mom"]}가 콕 찔렀어요`, body: kid ? "오늘 한 판 하자!" : "오늘 한 판 해요!", url: URL_OF[person] };
+      return { title: `👉 ${PUSH_PERSON_KO[extra.from ?? "mom"]}가 콕 찔렀어요`, body: kid ? "오늘 한 판 하자!" : "오늘 한 판 해요!", url: PUSH_HUB_URL_OF[person] };
   }
 }
 
