@@ -37,6 +37,7 @@ import {
 import { deleteToeicRecordingsLocal, getToeicRecording, listAllToeicRecordingMetas } from "@/lib/toeic-rec-store";
 import { useToeicRecUploadDrain } from "@/components/use-toeic-rec-uploads";
 import s from "./toeic-recordings-view.module.css";
+import { RecordingPlayer } from "@/components/recording-player";
 
 type Player = { status: "loading" } | { status: "ready"; url: string } | { status: "error"; message: string };
 
@@ -284,9 +285,9 @@ export default function ToeicRecordingsView({ summaries }: { summaries: ToeicRec
                     )}
                     <div className={s.tools}>
                       {p?.status === "ready" ? (
-                        <audio className={s.audio} controls preload="metadata" src={p.url}>
+                        <RecordingPlayer className={s.audio} wrapperClassName="max-w-[360px]" preload="metadata" src={p.url}>
                           <track kind="captions" />
-                        </audio>
+                        </RecordingPlayer>
                       ) : (
                         <button type="button" className={s.play} disabled={p?.status === "loading"} onClick={() => void load(g.attemptId, it)}>
                           {p?.status === "loading" ? "불러오는 중…" : "▶ 듣기"}

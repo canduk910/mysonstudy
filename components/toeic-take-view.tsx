@@ -137,6 +137,7 @@ import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import StreakFinishHint from "@/components/streak-finish-hint";
 import type { TakeExamProfile } from "@/components/take-exam-profile";
 import s from "./toeic-take-view.module.css";
+import { RecordingPlayer } from "@/components/recording-player";
 
 /**
  * 시험 창 머리 띠 "TOEIC Speaking" 글꼴 — 실제 시험 화면(DIN 계열)과 가장 가까운 Google 글꼴(Barlow 400, 폭·획 굵기 비교 — 리포트).
@@ -1667,9 +1668,9 @@ export default function ToeicTakeView({
                         : "소리가 거의 들어오지 않았어요 — 마이크 위치를 확인하세요. 그래도 시작할 수 있어요."}
                     </p>
                     {micCheck.url && (
-                      <audio className={s.audio} controls src={micCheck.url} preload="metadata">
+                      <RecordingPlayer className={s.audio} src={micCheck.url} preload="metadata">
                         <track kind="captions" />
-                      </audio>
+                      </RecordingPlayer>
                     )}
                     <p className={s.diag}>
                       점검 녹음 {micCheck.mimeType || "형식 모름"} · {kb(micCheck.size)} · 최고 레벨 {Math.round(micCheck.peak * 100)}

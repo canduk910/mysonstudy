@@ -38,6 +38,7 @@ import {
   toeicAudioFileName,
 } from "@/lib/toeic-attempt-contract";
 import { listToeicRecordings } from "@/lib/toeic-rec-store";
+import { RecordingPlayer } from "@/components/recording-player";
 
 type Job = { phase: "queued" } | { phase: "working" } | { phase: "done" } | { phase: "failed"; message: string };
 type LocalRec = { blob: Blob; mimeType: string; durationMs: number; url: string };
@@ -282,9 +283,11 @@ export default function JaSpeakingAttemptView({
                 </p>
               </div>
               {rec && (
-                <audio className="mt-2 w-full" controls src={rec.url} preload="metadata">
-                  <track kind="captions" />
-                </audio>
+                <div className="mt-2">
+                  <RecordingPlayer className="w-full" src={rec.url} preload="metadata">
+                    <track kind="captions" />
+                  </RecordingPlayer>
+                </div>
               )}
               {job?.phase === "working" && <p className="t-caption mt-1">채점하는 중…</p>}
               {job?.phase === "queued" && <p className="t-caption mt-1">차례를 기다리는 중…</p>}

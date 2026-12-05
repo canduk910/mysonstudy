@@ -150,6 +150,7 @@ import { TOEIC_NO_RESPONSE_KO, TOEIC_READ_NOTICE_KO, estimateToeicTotal, isNoRes
 import { TTS_TEXT_MAX_CHARS } from "@/lib/tts-shared";
 import { splitForTts } from "@/lib/tts-split";
 import s from "./toeic-attempt-view.module.css";
+import { RecordingPlayer } from "@/components/recording-player";
 
 type ScoreJob =
   | { phase: "queued" }
@@ -1433,9 +1434,8 @@ export default function ToeicAttemptView({
               {myClip?.status === "ready" ? (
                 <>
                   {/* 이 기기 사본 또는 미리 받은 서버 사본의 Blob URL(API 주소를 src에 넣지 않는다 — §13-8) */}
-                  <audio
+                  <RecordingPlayer
                     className={s.audio}
-                    controls
                     preload="metadata"
                     src={myClip.url}
                     onPlay={() => {
@@ -1445,7 +1445,7 @@ export default function ToeicAttemptView({
                     onError={() => markFormatError(id, v.q, myClip.mimeType)}
                   >
                     <track kind="captions" />
-                  </audio>
+                  </RecordingPlayer>
                   {fmtErr && <p className={s.error}>{fmtErr}</p>}
                   <p className={s.diagLine}>
                     {myClip.source === "local" && local

@@ -94,6 +94,7 @@ import {
 import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import StreakFinishHint from "@/components/streak-finish-hint";
 import s from "./toeic-template-test.module.css";
+import { RecordingPlayer } from "@/components/recording-player";
 
 /** 서버가 넘기는 문항 하나(필요한 칸만 — 다른 예문·다른 테스트 채움은 넘기지 않는다) */
 export interface ToeicTemplateTestItemView {
@@ -944,9 +945,9 @@ export default function ToeicTemplateTest({
             {phase.kind === "result" && myRecUrl && (
               <div className={s.heardBox}>
                 <span className={s.answerLabel}>내 녹음(이 기기에만 — 테스트가 끝나면 지워져요)</span>
-                <audio className={s.myRec} controls preload="none" src={myRecUrl}>
+                <RecordingPlayer className={s.myRec} preload="none" src={myRecUrl}>
                   내 녹음
-                </audio>
+                </RecordingPlayer>
               </div>
             )}
             <div className={s.shadowRow}>
