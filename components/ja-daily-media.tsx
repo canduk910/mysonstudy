@@ -7,12 +7,13 @@
  *   보관소는 바이트로 저장하고 꺼낼 때마다 새 메모리 Blob을 준다(IDB 레코드를 가리키는 Blob을 재생에 쓰지 않는다 — app-patterns §8
  *   WebKit Blob 결함). 못 읽으면 그 트랙은 "원음 없음"으로 보고 합성 음성으로 간다. 언마운트·키 변경 때 revoke.
  *   서버로는 아무것도 보내지 않는다.
- * - `JaDailyAudio` — 원음이 있으면 `<audio controls>`, 없으면 "원음 없음 · 합성 음성" 칩 + 대본 합성 이어 읽기(`speakQueue`, ja-JP).
+ * - `JaDailyAudio` — 원음이 있으면 `<audio controls>`(+ ⏪/⏩ 건너뛰기 — RecordingPlayer, SPEC §15-6), 없으면 "원음 없음 · 합성 음성" 칩 + 대본 합성 이어 읽기(`speakQueue`, ja-JP).
  *   원음과 합성 음성이 겹치지 않게 재생 시작 때 서로를 멈춘다.
  */
 
 import { useEffect, useRef, useState } from "react";
 import { getJaAudioTrack } from "@/lib/ja-audio-store";
+import { RecordingPlayer } from "@/components/recording-player";
 import { speakQueue, stopSpeaking, unlockSpeechPlayback, type SpeakQueueItem } from "@/lib/speech";
 
 /** 화면의 모든 <audio>를 멈춘다(원음끼리·원음과 합성 음성이 겹치지 않게). except는 남긴다 */
@@ -94,13 +95,12 @@ export function JaDailyAudio({ url, fallback, label = "원음" }: { url: string 
   if (url === undefined) return <p className="t-caption text-ink-3">원음 확인 중…</p>;
   if (url) {
     return (
-      <audio
-        controls
+      <RecordingPlayer
         preload="metadata"
         src={url}
         className="w-full"
-        aria-label={label}
-        data-testid="ja-daily-audio"
+        ariaLabel={label}
+        audioTestId="ja-daily-audio"
         onPlay={(e) => {
           stopSpeaking();
           pauseAllMedia(e.currentTarget);

@@ -24,6 +24,7 @@ import { EN_TALK_STEP_KEYS, EN_TALK_STEP_TITLE, type EnTalkStepKey, enTalkCheckS
 import { PERSON_HUB_HREF, PERSON_LABEL_KO, type Person } from "@/lib/person-area";
 import { speak, speakQueue, stopSpeaking, unlockSpeechPlayback } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
+import { RecordingPlayer } from "@/components/recording-player";
 
 const SECTION_KO = { model: "모델 예문", talk: "스몰토크", more: "더 공부하기" } as const;
 
@@ -116,13 +117,12 @@ function DayAudio({ day, url }: { day: EnTalkDay; url: string | null | undefined
   if (url === undefined) return <p className="t-caption text-ink-3">원음 확인 중…</p>;
   if (url) {
     return (
-      <audio
-        controls
+      <RecordingPlayer
         preload="metadata"
         src={url}
         className="w-full"
-        aria-label={`일차 ${day.day} 원음`}
-        data-testid="en-talk-day-audio"
+        ariaLabel={`일차 ${day.day} 원음`}
+        audioTestId="en-talk-day-audio"
         onPlay={(e) => {
           stopSpeaking();
           pauseAllMedia(e.currentTarget);

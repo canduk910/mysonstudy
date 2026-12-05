@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 녹음본 재생기 — 기본 `<audio controls>` 밑에 ⏪/⏩ 건너뛰기 줄을 붙인다.
+ * 녹음본·원음 재생기 — 기본 `<audio controls>` 밑에 ⏪/⏩ 건너뛰기 줄을 붙인다(SPEC §15-6).
  *
  * - 건너뛰는 폭은 2·5·10초 또는 직접(1~120초). 폭은 화면을 넘어 하나로 기억한다(localStorage — 실패해도 기본 5초로 동작).
  *   한 화면에 재생기가 여럿이어도 폭 하나를 같이 쓴다(같은 탭 안 사용자 이벤트로 맞춘다).
@@ -9,7 +9,7 @@
  * - ⏪/⏩는 재생 상태를 바꾸지 않는다 — 재생 중이면 이어서, 멈춰 있으면 위치만 옮긴다.
  */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 
 export const SEEK_STEP_PRESETS = [2, 5, 10] as const;
 export const SEEK_STEP_MIN = 1;
@@ -88,13 +88,16 @@ type Props = {
   /** 재생기+건너뛰기 줄을 감싼 상자 — 기본은 한 줄 전체(w-full). 옆에 버튼을 둘 화면은 최대 폭을 준다 */
   wrapperClassName?: string;
   preload?: "none" | "metadata" | "auto";
-  onPlay?: () => void;
+  onPlay?: (e: SyntheticEvent<HTMLAudioElement>) => void;
   onError?: () => void;
   children?: ReactNode;
   testId?: string;
+  /** `<audio>` 자체의 aria-label·data-testid(기존 테스트 선택자 유지용) */
+  ariaLabel?: string;
+  audioTestId?: string;
 };
 
-export function RecordingPlayer({ src, className, wrapperClassName, preload = "metadata", onPlay, onError, children, testId }: Props) {
+export function RecordingPlayer({ src, className, wrapperClassName, preload = "metadata", onPlay, onError, children, testId, ariaLabel, audioTestId }: Props) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [step, setStep] = useSeekStep();
   const isPreset = (SEEK_STEP_PRESETS as readonly number[]).includes(step);
@@ -149,7 +152,7 @@ export function RecordingPlayer({ src, className, wrapperClassName, preload = "m
 
   return (
     <div className={`flex w-full min-w-0 flex-col gap-1 ${wrapperClassName ?? ""}`} data-testid={testId}>
-      <audio ref={audioRef} className={className} controls preload={preload} src={src} onPlay={onPlay} onError={onError} onLoadedMetadata={onLoadedMetadata}>
+      <audio ref={audioRef} className={className} controls preload={preload} src={src} onPlay={onPlay} onError={onError} onLoadedMetadata={onLoadedMetadata} aria-label={ariaLabel} data-testid={audioTestId}>
         {children}
       </audio>
       <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="건너뛰기">
