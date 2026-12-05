@@ -17,7 +17,10 @@
  * 호출 J는 스펙에 실호출 게이트가 없다(오프라인만).
  */
 
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   DEFAULT_OPENAI_MODEL,
   DEFAULT_TALK_CARDS_MODEL,
@@ -5668,6 +5671,15 @@ function runTalkCardsRequestChecks(): CheckResult[] {
 }
 
 /**
+ * 자유대화 컨트롤러 대역 주소 — 컨트롤러는 사람별 기록(SPEC §29-9 4) 뒤로 장면·카드를 `personFetch(this.person, …)`로 부른다.
+ * 기본 사람(은우)의 `?person=eunwoo`가 **붙어 있을 때만** 떼어 옛 주소로 비교한다 — 빠지면(관문 우회) 대역이 주소를 못 알아봐 점검이 실패한다.
+ */
+function talkUrlOfOwner(url: string, person: "eunwoo" | "mama" | "appa" = "eunwoo"): string {
+  const q = `?person=${person}`;
+  return url.endsWith(q) ? url.slice(0, -q.length) : `${url}#wrong-person`;
+}
+
+/**
  * §12-7 컨트롤러 동작(lib/talk-realtime.ts `TalkCallController`) — 합성 이벤트 전송(eval 주입점 `createTransport`)과 **이 함수 안에서만**
  * 갈아 끼운 fetch 대역으로 돈다. 대역은 `/api/english/talk/scene`(501)·`/api/english/talk/cards`(손으로 응답)만 받고 그 밖의 주소는
  * 던진다 — 네트워크에 닿지 않는다(끝나면 오프라인 게이트의 차단 fetch로 되돌린다). 사용자 신고("선생님이 두 명처럼 답한다")를 잠근다:
@@ -5728,7 +5740,7 @@ async function runTalkControllerChecks(): Promise<CheckResult[]> {
   const calls: CardsCall[] = [];
   const blockedFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown, init?: RequestInit): Promise<Response> => {
-    const url = String(input);
+    const url = talkUrlOfOwner(String(input));
     if (url === "/api/english/talk/scene") {
       return new Response(JSON.stringify({ ok: false, error: "no_api_key", messageKo: "eval" }), { status: 501 });
     }
@@ -5756,6 +5768,7 @@ async function runTalkControllerChecks(): Promise<CheckResult[]> {
     micPromise: Promise.resolve(mic),
     audio,
     labelKo: "동물 단어",
+    person: "eunwoo",
     createTransport: async () => transport,
   });
   const appCreates = () => transport.sent.filter((e) => e.type === "response.create").length;
@@ -5961,9 +5974,11 @@ async function runTalkControllerChecks(): Promise<CheckResult[]> {
     audio,
     labelKo: "동물",
     createTransport: async () => transport2,
+    // QA F2 — 사람 고정 행동 점검: 엄마 대화의 장면·카드 요청은 `?person=mama`로만 간다(대역이 다른 사람 주소는 못 알아본다)
+    person: "mama",
   });
   globalThis.fetch = (async (input: unknown, init?: RequestInit): Promise<Response> => {
-    const url = String(input);
+    const url = talkUrlOfOwner(String(input), "mama");
     if (url === "/api/english/talk/scene") return new Response(JSON.stringify({ ok: false, error: "no_api_key", messageKo: "eval" }), { status: 501 });
     if (url === "/api/english/talk/cards") {
       return new Promise<Response>((_resolve, reject) => {
@@ -5984,8 +5999,8 @@ async function runTalkControllerChecks(): Promise<CheckResult[]> {
     ctl2.end("hidden");
     await flush();
     add(
-      "대화 중에 끝내면(숨김·뒤로가기) 진행 중 카드 요청을 끊음",
-      calls.length === 6 && pending !== undefined && pending.signal.aborted && (ctl2 as unknown as { cardsInflight: unknown }).cardsInflight === null,
+      "대화 중에 끝내면(숨김·뒤로가기) 진행 중 카드 요청을 끊음 — 엄마 대화(person mama 고정: 카드 요청이 ?person=mama로 감)",
+      ctl2.person === "mama" && calls.length === 6 && pending !== undefined && pending.signal.aborted && (ctl2 as unknown as { cardsInflight: unknown }).cardsInflight === null,
       `calls ${calls.length} · 끊김 ${pending?.signal.aborted}`,
     );
   } finally {
@@ -6017,7 +6032,7 @@ async function runTalkControllerChecks(): Promise<CheckResult[]> {
       micPromise: Promise.resolve(mic),
       audio,
       labelKo: "동물",
-      createTransport: async () => tr,
+      person: "eunwoo", createTransport: async () => tr,
     });
     await c.start();
     await flush();
@@ -6067,7 +6082,7 @@ async function runTalkControllerChecks(): Promise<CheckResult[]> {
   };
   const timed: TalkCallController[] = [];
   globalThis.fetch = (async (input: unknown, init?: RequestInit): Promise<Response> => {
-    const url = String(input);
+    const url = talkUrlOfOwner(String(input));
     if (url === "/api/english/talk/scene") return new Response(JSON.stringify({ ok: false, error: "no_api_key", messageKo: "eval" }), { status: 501 });
     if (url === "/api/english/talk/cards") {
       timedCards.push(JSON.parse(String(init?.body)) as TalkCardsRequest);
@@ -6466,7 +6481,7 @@ async function runTalkControllerChecks(): Promise<CheckResult[]> {
       micPromise: Promise.resolve(biMic),
       audio,
       labelKo: "동물",
-      createTransport: async () => biTr,
+      person: "eunwoo", createTransport: async () => biTr,
       levelContext: biCtx,
       createLevelMeter: () => biMeter,
     });
@@ -6759,6 +6774,193 @@ function runTalkOriginChecks(): CheckResult[] {
   return results;
 }
 
+// ---------------------------------------------------------------------------
+// 사람별 기록 P2(SPEC §29-9) — 은우 영어: person 보존(두 백엔드)·사람 분리·단어장 삭제 409/403·자유대화·설명 사람 검사
+//   ① 순수·정적(Firestore 정규화·라우트 순서·화면 몸통) ② 파일 백엔드 + 실제 라우트(자식 프로세스 — 임시 cwd의 db.json, 저장소 data/ 무관,
+//   키 전부 빈 값 — 실호출 구조적 0). 픽스처는 지어낸 것(은우 실제 발화 없음).
+// ---------------------------------------------------------------------------
+
+const PERSON_P2_CHILD = `
+const ROOT = process.env.EVAL_ROOT;
+const imp = (rel) => import(new URL(rel, "file://" + ROOT + "/").href);
+const store = await imp("lib/store.ts");
+const st = store.getStore();
+const out = { backend: process.env.STORE_BACKEND };
+const iso = (h) => "2026-12-01T0" + h + ":00:00.000Z";
+const book = await st.createVocabBook({ titleKo: "지어낸 DAY", dayLabel: null, entries: [], photoCount: 1, enriched: false, model: "eval" });
+const book2 = await st.createVocabBook({ titleKo: "지어낸 DAY 2", dayLabel: null, entries: [], photoCount: 1, enriched: false, model: "eval" });
+const q = (bookId, h, person) => ({ bookId, mode: "def-to-word", startedAt: iso(h), finishedAt: iso(h), items: [{ word: "cat", correct: true, answered: true }], ...(person === undefined ? {} : { person }) });
+await st.addVocabQuiz(q(book.id, 1));
+await st.addVocabQuiz(q(book.id, 2, "mama"));
+await st.addVocabQuiz(q(book.id, 3, "grandma"));
+await st.addVocabQuiz(q(book2.id, 4, "eunwoo"));
+out.quizPersons = (await st.listAllVocabQuizzes()).map((x) => ("person" in x ? x.person : "-"));
+out.bookPersons = (await st.listVocabQuizzes(book.id)).map((x) => ("person" in x ? x.person : "-"));
+const vocabRoute = await imp("app/api/english/vocab/[id]/route.ts");
+const del = async (id, person) => {
+  const res = await vocabRoute.DELETE(new Request("http://x/api/english/vocab/" + id + (person ? "?person=" + person : ""), { method: "DELETE" }), { params: Promise.resolve({ id }) });
+  return [res.status, (await res.json()).error ?? "ok"];
+};
+out.delMama = await del(book.id, "mama");
+out.delOwnerShared = await del(book.id, null);
+out.bookAfterShared = (await st.getVocabBook(book.id)) !== null;
+out.delBad = await del(book.id, "grandma");
+{
+  const res = await vocabRoute.DELETE(new Request("http://x/api/english/vocab/" + book.id + "?person=grandma", { method: "DELETE" }), { params: Promise.resolve({ id: book.id }) });
+  const j = await res.json();
+  out.badPersonBody = { status: res.status, error: j.error, issuesPath: Array.isArray(j.issues) && j.issues[0] ? j.issues[0].path : null };
+}
+// 시험 저장 경합(Codex 3) — 지워진 단어장에 저장하면 저장소가 쓰지 않고 VocabBookGoneError(라우트 404)
+{
+  const gone = await st.createVocabBook({ titleKo: "지어낸 DAY 3", dayLabel: null, entries: [], photoCount: 1, enriched: false, model: "eval" });
+  await st.deleteVocabBook(gone.id);
+  try { await st.addVocabQuiz(q(gone.id, 6, "mama")); out.goneAdd = "written"; } catch (e) { out.goneAdd = e && e.name; }
+  out.goneOrphans = (await st.listAllVocabQuizzes()).filter((x) => x.bookId === gone.id).length;
+}
+out.delOwnerOk = await del(book2.id, "eunwoo");
+out.book2Quizzes = (await st.listVocabQuizzes(book2.id)).length;
+const talk = (person, h) => ({ titleKo: "동물 대화", topic: { kind: "custom", key: null, labelKo: "동물", labelEn: null, vocabBookId: null, words: [] }, turns: [{ speaker: "teacher", text: "Hi! Do you like cats?", interrupted: false, origin: null }, { speaker: "child", text: "Yes I do.", interrupted: false, origin: null }], startedAt: iso(h), endedAt: iso(h), durationSec: 60, model: "eval", voice: "eval", cards: [], ...(person ? { person } : {}) });
+const t1 = await st.createTalkSession(talk(null, 5), null, "talk-eval-1");
+const t2 = await st.createTalkSession(talk("mama", 5), null, "talk-eval-1");
+const t3 = await st.createTalkSession(talk(null, 5), null, "talk-eval-1");
+out.talkReuse = { firstCreated: t1.created, otherPersonCreated: t2.created, otherPersonNewId: t2.record.id !== t1.record.id, sameAgainReused: !t3.created && t3.record.id === t1.record.id };
+out.talkPersons = [(await st.getTalkSession(t1.record.id)), (await st.getTalkSession(t2.record.id))].map((x) => (x && "person" in x ? x.person : "-"));
+const explain = await imp("app/api/english/talk/[id]/explain/route.ts");
+const ex = async (id, person) => {
+  const res = await explain.POST(new Request("http://x/api/english/talk/" + id + "/explain?person=" + person, { method: "POST", body: JSON.stringify({ turnIndex: 1, sentenceIndex: 0 }), headers: { "content-type": "application/json" } }), { params: Promise.resolve({ id }) });
+  return [res.status, (await res.json()).error ?? "ok"];
+};
+out.explainOther = await ex(t2.record.id, "appa");
+out.explainOwn = await ex(t2.record.id, "mama");
+const talkRoute = await imp("app/api/english/talk/[id]/route.ts");
+const tdel = async (id, person) => {
+  const res = await talkRoute.DELETE(new Request("http://x/api/english/talk/" + id + "?person=" + person, { method: "DELETE" }), { params: Promise.resolve({ id }) });
+  return res.status;
+};
+{
+  const reorder = await imp("app/api/english/talk/reorder/route.ts");
+  const res = await reorder.POST(new Request("http://x/api/english/talk/reorder?person=eunwoo", { method: "POST", body: JSON.stringify({ orderedIds: [t1.record.id, t2.record.id] }), headers: { "content-type": "application/json" } }));
+  out.reorderCount = [res.status, (await res.json()).count];
+}
+out.talkDelOther = await tdel(t2.record.id, "eunwoo");
+out.talkStillThere = (await st.getTalkSession(t2.record.id)) !== null;
+out.talkDelOwn = await tdel(t2.record.id, "mama");
+out.talkGone = (await st.getTalkSession(t2.record.id)) === null;
+console.log("@@RESULT@@" + JSON.stringify(out));
+`;
+
+function runPersonP2Checks(): CheckResult[] {
+  const results: CheckResult[] = [];
+  const add = talkAdder(results, "사람별 P2");
+  const read = (rel: string) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf-8");
+  const code = (rel: string) => read(rel).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+
+  // ① 순수 — 자유대화 정규화가 person을 지킨다(두 백엔드가 같은 함수를 지난다) · 없으면 키 자체가 없다(Firestore undefined 거부)
+  const withP = normalizeTalkSessionRecord({ turns: [{ speaker: "child", text: "Hi", interrupted: false }], person: "mama" });
+  const noP = normalizeTalkSessionRecord({ turns: [{ speaker: "child", text: "Hi", interrupted: false }] });
+  add("정규화: 자유대화 person 보존(mama) · 없으면 키 없음", withP.person === "mama" && !("person" in noP), JSON.stringify([withP.person, "person" in noP]));
+  const fs = code("lib/store-firestore.ts");
+  const toVq = fs.slice(fs.indexOf("function toVocabQuiz("), fs.indexOf("\n}\n", fs.indexOf("function toVocabQuiz(")));
+  const toTs = fs.slice(fs.indexOf("function toTalkSession("), fs.indexOf("\n}\n", fs.indexOf("function toTalkSession(")));
+  add("Firestore: toVocabQuiz가 ...personFieldKeep(d) · toTalkSession은 normalizeTalkSessionRecord(같은 정규화) · addVocabQuiz는 personFieldOf", /\.\.\.personFieldKeep\(d\)/.test(toVq) && /normalizeTalkSessionRecord\(/.test(toTs) && /personFieldOf\(input\)/.test(fs));
+  const fsDel = fs.slice(fs.indexOf("async deleteVocabBook("), fs.indexOf("async addVocabQuiz("));
+  add("Firestore: 단어장 삭제가 guardOwner면 다른 사람 시험을 보고 sharedHistory(지우기 전) · 대화 멱등 재사용은 같은 사람만", /guardOwner/.test(fsDel) && /sharedHistory: true/.test(fsDel) && fsDel.indexOf("sharedHistory") < fsDel.indexOf(".delete(") && /personOfRecord\([^)]*"eunwoo-english"\) === personOfRecord\(/.test(fs.slice(fs.indexOf("async createTalkSession(")) ));
+  // Codex 3 — Firestore: 단어장 삭제 판정(존재·shared_history)과 삭제가 한 트랜잭션 · 시험 저장은 트랜잭션 안에서 단어장 문서를 읽고 없으면 던진다
+  const fsAdd = fs.slice(fs.indexOf("async addVocabQuiz("), fs.indexOf("async listVocabQuizzes("));
+  add(
+    "Firestore 경합(Codex 3): deleteVocabBook = runTransaction 안 tx.get(단어장)·tx.get(시험 쿼리) → shared_history 판정 → tx.delete · addVocabQuiz = runTransaction 안 tx.get(단어장) 없으면 VocabBookGoneError → tx.create · 라우트 404",
+    /runTransaction\(/.test(fsDel) && fsDel.indexOf("tx.get(ref)") > 0 && fsDel.indexOf("tx.get(quizQuery)") < fsDel.indexOf("sharedHistory: true") && fsDel.indexOf("sharedHistory: true") < fsDel.indexOf("tx.delete(") &&
+      /runTransaction\(/.test(fsAdd) && /tx\.get\(bookRef\)/.test(fsAdd) && /throw new VocabBookGoneError/.test(fsAdd) && /tx\.create\(ref, data\)/.test(fsAdd) && !/ref\.set\(data\)/.test(fsAdd) &&
+      /err instanceof VocabBookGoneError[\s\S]*vocabbook_not_found[\s\S]*404/.test(code("app/api/english/vocab/[id]/quiz/route.ts")),
+  );
+  // Codex 1 — 그림 주인 조회 실패를 삼키지 않는다(열린 채 통과 금지)
+  const img = code("app/api/english/talk/images/[id]/route.ts");
+  add("그림 라우트(Codex 1): 주인(대화) 조회 실패 → 500 image_lookup_failed(no-store) · .catch(() => null) 없음 · 계약에 invalid_input·image_lookup_failed", !/getTalkSession\(id\)\.catch/.test(img) && /"image_lookup_failed"[\s\S]*500/.test(img) && /TalkFailure<"invalid_input" \| "image_not_found" \| "image_unreadable" \| "image_lookup_failed">/.test(read("lib/talk-contract.ts")) && /TalkFailure<"invalid_input" \| "talk_not_found"/.test(read("lib/talk-contract.ts")));
+  // 라우트 순서 — 설명은 사람 대조가 캐시 반환·키 검사보다 먼저 · 단어장 삭제는 403(주인 아님)이 저장소 삭제보다 먼저
+  const ex = code("app/api/english/talk/[id]/explain/route.ts");
+  const pAt = ex.indexOf('personOfRecord(record, "eunwoo-english") !== who.person');
+  add("설명(호출 I): 사람 대조 → 캐시 반환 → 키 검사 → 호출 순서", pAt > 0 && pAt < ex.indexOf("findTalkExplanation(") && pAt < ex.indexOf("hasLlmKey()") && pAt < ex.indexOf("explainTalkSentence("));
+  const vd = code("app/api/english/vocab/[id]/route.ts");
+  add("단어장 삭제 라우트: 주인 아님 403 not_owner가 삭제보다 먼저 · guardOwner로 409 shared_history", vd.indexOf('"not_owner"') > 0 && vd.indexOf('"not_owner"') < vd.indexOf("deleteVocabBook(") && /deleteVocabBook\(id, \{ guardOwner: /.test(vd) && /"shared_history"[\s\S]*409/.test(vd));
+  // 화면 몸통 — 시험 세션·대화는 그 사람 것만(개수 제한은 필터 뒤) · 사람 경로는 편집 버튼 없음
+  const pages = code("components/area-pages/english-pages.tsx");
+  const talksOfSrc = pages.slice(pages.indexOf("export async function talksOf("), pages.indexOf("\n}\n", pages.indexOf("export async function talksOf(")));
+  add(
+    "화면 몸통: 시험 세션 읽기는 전부 quizzesOf(사람 필터) · 대화 목록은 전부 읽고 거른 뒤 slice · 대화 보기는 사람이 다르면 null(404)",
+    !/listAllVocabQuizzes\(|listVocabQuizzes\(/.test(pages.replace(talksOfSrc, "").replace(/export async function quizzesOf\([\s\S]*?\n\}\n/, "")) &&
+      /store\.listTalkSessions\(\)/.test(talksOfSrc) && talksOfSrc.indexOf("recordsOfPerson(") < talksOfSrc.indexOf(".slice(0, limit)") &&
+      /personOfRecord\(record, "eunwoo-english"\) === person \? record : null/.test(pages),
+  );
+  const lib = code("components/vocab-library-view.tsx");
+  const bookView = code("components/vocabbook-view.tsx");
+  add("사람 경로 편집 숨김: canEditSharedContent — 목록 관리(순서·삭제)·단어장 보강·연결·단어 추가가 editable일 때만 · 이름 편집기는 주인만", /canEditSharedContent\(view\)/.test(lib) && /canEditSharedContent\(view\)/.test(bookView) && /editable \? <VocabTitleEditor/.test(pages));
+
+  // QA F2 — 자유대화·영어 사람 고정의 회귀 가드(정적). 정적 잠금(eval-market)은 fetch 직접 호출만 보므로 여기서 사람 값을 본다.
+  {
+    const walk = (rel: string): string[] => {
+      const abs = new URL(`../${rel}`, import.meta.url);
+      return readdirSync(abs, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${rel}/${e.name}`) : /\.(ts|tsx)$/.test(e.name) ? [`${rel}/${e.name}`] : []));
+    };
+    const files = [...walk("components"), ...walk("lib")];
+    /** 사람을 글자로 박은 helper 호출 · 사람 인자에 은우 기본값 · `?? "eunwoo"` 폴백 */
+    const HARD = /personFetch\(\s*["'`]|withPersonQuery\([^,()]+,\s*["'`]|\bperson(?:\s*:\s*Person)?\s*=\s*["']eunwoo["']|person\s*\?\?\s*["']eunwoo["']/;
+    const scan = (over: Record<string, string> = {}) => files.filter((f) => HARD.test((over[f] ?? read(f)).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")));
+    const hard = scan();
+    const start = code("components/talk-start-view.tsx");
+    const overlay = code("components/talk-call-overlay.tsx");
+    const rt = code("lib/talk-realtime.ts");
+    add(
+      "사람 고정 소스(F2): 시작 화면이 컨트롤러에 person: view.person · 저장은 personFetch(controller.person, …) · postTalkConnect·컨트롤러 사람은 필수(기본값 없음) · 사람 하드코딩 0",
+      /new TalkCallController\(\{[^}]*person: view\.person/.test(start) && /personFetch\(controller\.person, "\/api\/english\/talk"/.test(overlay) &&
+        /export async function postTalkConnect\(body: TalkConnectRequest, signal: AbortSignal \| undefined, person: Person\)/.test(rt) && /this\.person = opts\.person;/.test(rt) && hard.length === 0,
+      hard.join(", "),
+    );
+    // 반례 — 하드코딩을 넣으면(메모리 안에서만) 잡아야 한다
+    const ov = "components/talk-call-overlay.tsx";
+    const probes = [
+      overlay.replace("personFetch(controller.person,", 'personFetch("eunwoo",'),
+      rt.replace("this.person = opts.person;", 'this.person = opts.person ?? "eunwoo";'),
+      rt.replace("person: Person): Promise<TalkConnectSuccess>", 'person: Person = "eunwoo"): Promise<TalkConnectSuccess>'),
+    ];
+    const caught = [scan({ [ov]: probes[0] }).length > 0, scan({ "lib/talk-realtime.ts": probes[1] }).length > 0, scan({ "lib/talk-realtime.ts": probes[2] }).length > 0];
+    add("사람 고정 반례(F2): personFetch(\"eunwoo\")·?? \"eunwoo\"·사람 기본값을 넣으면 잡는다(메모리 주입)", probes.every((t, i) => t !== [overlay, rt, rt][i]) && caught.every(Boolean), caught.join(","));
+  }
+
+  // ② 파일 백엔드 + 실제 라우트(자식 프로세스)
+  const dir = mkdtempSync(path.join(tmpdir(), "eval-english-person-p2-"));
+  try {
+    const script = path.join(dir, "child.mts");
+    writeFileSync(script, PERSON_P2_CHILD);
+    mkdirSync(path.join(dir, "data"), { recursive: true });
+    writeFileSync(path.join(dir, "data", "db.json"), JSON.stringify({ books: [] }));
+    const root = new URL("..", import.meta.url).pathname.replace(/\/$/, "");
+    const r = spawnSync(path.join(root, "node_modules", ".bin", "tsx"), ["--tsconfig", path.join(root, "tsconfig.json"), script], {
+      cwd: dir,
+      encoding: "utf-8",
+      timeout: 120_000,
+      env: { ...process.env, NODE_ENV: "development", STORE_BACKEND: "file", GOOGLE_APPLICATION_CREDENTIALS: "", GOOGLE_CLOUD_PROJECT: "", K_SERVICE: "", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "", EVAL_ROOT: root },
+    });
+    const line = (r.stdout ?? "").split("\n").find((l) => l.startsWith("@@RESULT@@"));
+    if (!line) {
+      add("파일 백엔드 자식 프로세스 실행", false, `status=${r.status} ${(r.stderr ?? "").slice(0, 600)}`);
+      return results;
+    }
+    const o = JSON.parse(line.slice("@@RESULT@@".length)) as Record<string, unknown>;
+    const eq = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    add("파일 백엔드(임시 cwd — 저장소 data/db.json 무관) · 시험 person 보존: 없음=키 없음 · mama 그대로 · 모르는 값은 담지 않음 · DAY별 목록도 같은 모양", o.backend === "file" && eq(o.quizPersons, ["-", "mama", "-", "eunwoo"]) && eq(o.bookPersons, ["-", "mama", "-"]), JSON.stringify([o.quizPersons, o.bookPersons]));
+    add("단어장 삭제(실제 라우트): 엄마 403 not_owner · 주인인데 다른 가족 시험 있음 409 shared_history(단어장 남음) · 모르는 사람 400 · 주인 혼자면 200 + 시험 연쇄 삭제", eq(o.delMama, [403, "not_owner"]) && eq(o.delOwnerShared, [409, "shared_history"]) && o.bookAfterShared === true && (o.delBad as unknown[])[0] === 400 && eq(o.delOwnerOk, [200, "ok"]) && o.book2Quizzes === 0, JSON.stringify([o.delMama, o.delOwnerShared, o.delBad, o.delOwnerOk, o.book2Quizzes]));
+    add("잘못된 ?person= 400 — 계약 모양(invalid_input + issues[path person] — vocab-quiz 계약은 issues 필수)", eq(o.badPersonBody, { status: 400, error: "invalid_input", issuesPath: "person" }), JSON.stringify(o.badPersonBody));
+    add("시험 저장 경합(파일 백엔드): 지워진 단어장에 저장하면 mutate 안 재확인으로 VocabBookGoneError · 고아 시험 0", o.goneAdd === "VocabBookGoneError" && o.goneOrphans === 0, JSON.stringify([o.goneAdd, o.goneOrphans]));
+    add("대화 순서 API: count는 그 사람 대화만(은우 요청에 엄마 대화 id가 섞여도 1)", eq(o.reorderCount, [200, 1]), JSON.stringify(o.reorderCount));
+    add("자유대화 저장 멱등: 같은 저장 키라도 다른 사람이면 새 대화(남의 대화를 돌려주지 않음) · 같은 사람·같은 시작은 재사용 · person 보존", eq(o.talkReuse, { firstCreated: true, otherPersonCreated: true, otherPersonNewId: true, sameAgainReused: true }) && eq(o.talkPersons, ["-", "mama"]), JSON.stringify([o.talkReuse, o.talkPersons]));
+    add("설명 라우트(키 없음): 남의 대화 404 talk_not_found(키 검사보다 먼저) · 내 대화는 404가 아님(키 없음 501)", eq(o.explainOther, [404, "talk_not_found"]) && eq(o.explainOwn, [501, "no_api_key"]), JSON.stringify([o.explainOther, o.explainOwn]));
+    add("대화 삭제 라우트: 남의 대화 404(그대로 남음) · 내 대화는 지운다", o.talkDelOther === 404 && o.talkStillThere === true && o.talkDelOwn === 200 && o.talkGone === true, JSON.stringify([o.talkDelOther, o.talkStillThere, o.talkDelOwn, o.talkGone]));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return results;
+}
+
 /**
  * §12-7 "§12-6 이어 말하기 경로가 사라졌는지(정적 점검)" — 세션 설정·AI 상수·컨트롤러(lib/talk-realtime.ts, 2026-09-27 app-builder가
  * 걷어 냄 → `TALK_CONTROLLER_TOOL_PATH_REMOVED = true`)와 호출 J 라우트(`/api/english/talk/cards`)의 배선 모양을 소스로 본다.
@@ -7011,6 +7213,7 @@ function runTalkChecks(): CheckResult[] {
     ...runTalkCardsRequestChecks(),
     ...runTalkOriginChecks(),
     ...runTalkToolPathStaticChecks(),
+    ...runPersonP2Checks(),
   ];
 }
 
@@ -7496,8 +7699,13 @@ async function runKidSpeakChecks(): Promise<CheckResult[]> {
     (runner.match(/fd\.append\(/g) ?? []).length === 1 && /fd\.append\(KID_SPEAK_AUDIO_FIELD/.test(runner) && !runner.includes("prefetchSpeech") && !/definitionKo|meanings/.test(runner) && /\n\s+usePhraseHelperBlock\(\);/.test(runner),
     "",
   );
-  const page = codeOnly("app/english/vocab/[id]/speak/page.tsx");
-  add("페이지: 러너에 word·definitionEn·emoji만 넘긴다(meanings·definitionKo 없음)", !/definitionKo|\.meanings/.test(page) && /\(\{ word: e\.word, definitionEn: e\.definitionEn as string, emoji: e\.imageEmoji \?\? null \}\)/.test(page), "");
+  // 사람별 기록 P2(SPEC §29-9 5) 뒤로 페이지 몸통은 components/area-pages/english-pages.tsx의 VocabSpeakBody — 그 함수 구간만 본다
+  // (같은 파일의 시험 몸통은 관계 문제 입력으로 meanings를 읽는다). 주인·사람 경로 라우트는 그 몸통을 그대로 렌더한다
+  const pagesSrc = codeOnly("components/area-pages/english-pages.tsx");
+  const speakAt = pagesSrc.indexOf("export async function VocabSpeakBody");
+  const page = speakAt < 0 ? "" : pagesSrc.slice(speakAt, pagesSrc.indexOf("\nexport ", speakAt + 1));
+  const speakRoutesOk = ["app/english/vocab/[id]/speak/page.tsx", "app/mama/english/vocab/[id]/speak/page.tsx", "app/appa/english/vocab/[id]/speak/page.tsx", "app/eunwoo/english/vocab/[id]/speak/page.tsx"].every((f) => /<VocabSpeakBody view=/.test(codeOnly(f)));
+  add("페이지: 러너에 word·definitionEn·emoji만 넘긴다(meanings·definitionKo 없음)", speakRoutesOk && page.length > 0 && !/definitionKo|\.meanings/.test(page) && /\(\{ word: e\.word, definitionEn: e\.definitionEn as string, emoji: e\.imageEmoji \?\? null \}\)/.test(page), "");
   add("러너: 녹음은 lib/mic-session startRecording(owner)·재생 멈춘 뒤 시작·시작 탭에서 재생 잠금 해제", /startRecording\(\{[\s\S]*owner: KID_SPEAK_MIC_OWNER/.test(runner) && runner.indexOf("stopSpeaking(); // 재생과 캡처") < runner.indexOf("startRecording({") && /unlockSpeechPlayback\(\); \/\/ 시작 탭/.test(readFileSync(new URL("../components/vocab-speak-quiz-runner.tsx", import.meta.url), "utf-8")), "");
 
   // 키가 없으면 네트워크 없이 no_api_key

@@ -56,7 +56,8 @@ import {
   type ToeicQuizLabelNames,
 } from "@/lib/toeic-streak";
 import { isWorkoutRestLabel, workoutCyclesOf, workoutDoneDayLabels, workoutKeptDayLabels, workoutKeptDays, workoutStreakTodayLabel } from "@/lib/workout";
-import { REVIEW_AREA_OWNER, reviewDays, reviewFullDays, reviewPersonOf, reviewStreakSessions, reviewTodayLabel, type ReviewArea, type ReviewScheduleRecord } from "@/lib/review-schedule";
+import { REVIEW_AREA_OWNER, reviewDays, reviewFullDays, reviewItemKey, reviewPersonOf, reviewStreakSessions, reviewTodayLabel, type ReviewArea, type ReviewScheduleRecord } from "@/lib/review-schedule";
+import { enWordKey } from "@/lib/review-sources";
 import { APPA_BOTH_FROM, STREAK_V2_FROM, appaRepairHintOf, badgesOf, kstWeekDays, repairHintText, weekCells, type WeekCell } from "@/lib/streak-v2";
 import { buildRecentPerson, createRunTally, recentDays, type RunTally } from "@/lib/streak-recent";
 import { addDays, addRuns, isFullAttempt, isFullFrameDrill, isFullMomLessonRecord, isFullQuiz, isFullTalk } from "@/lib/streak-v2-sources";
@@ -126,7 +127,7 @@ export async function computeStreakResponse(store: StudyStore, today: string): P
 /** /api/streak 응답 + 🛒 마켓 진도 입력(같은 읽기·같은 판정 한 번) */
 export async function computeStreakAssembly(store: StudyStore, today: string): Promise<{ body: StreakResponse; market: MarketDaySource }> {
 
-  const [vocab, jaVocab, jaKanji, workoutCyclesAll, toeicQuizzes, toeicAttempts, talkSessions, toeicFrameDrills, reviewSchedules, momHasContent, momLessonsAll, momTestsAll, jaSpeakingAttempts, jaDailySessions, enTalkSessions] = await Promise.all([
+  const [vocabAll, jaVocab, jaKanji, workoutCyclesAll, toeicQuizzes, toeicAttempts, talkSessionsAll, toeicFrameDrills, reviewSchedules, momHasContent, momLessonsAll, momTestsAll, jaSpeakingAttempts, jaDailySessions, enTalkSessions, enBooks] = await Promise.all([
     store.listAllVocabQuizzes(),
     store.listAllJaQuizzes(),
     store.listJaKanjiQuizzes(),
@@ -188,7 +189,26 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       console.error("[streak] 영어회화 회차를 읽지 못했다 — 영어회화만 빼고 계산한다", err);
       return null;
     }),
+    // 영어 복습의 "차례 온 것 전부"를 셀 때 출처가 남은 단어만(SPEC §29-9 11 — 지워진 단어장의 단어는 큐에 다시 안 나온다).
+    // 못 읽으면 null → 지금처럼 전부 센다(트랙을 죽이지 않는다). 대신 영어 복습이 판정에 들어가는 세 사람 known·마켓 은우 영어는 모름(QA P3·Codex 5)
+    Promise.resolve()
+      .then(() => store.listVocabBooks())
+      .catch((err: unknown): null => {
+        console.error("[streak] 단어장을 읽지 못했다 — 영어 복습 차례는 출처 확인 없이 센다", err);
+        return null;
+      }),
   ]);
+  // ── 은우 영어 사람별(SPEC §29-9) — 주인(은우) 판정은 은우 기록만(person 없는 기록 = 은우 → 지금 데이터에서 HEAD와 바이트 동일) ──
+  const vocab = recordsOfPerson(vocabAll, "eunwoo-english", "eunwoo");
+  const talkSessions = talkSessionsAll ? recordsOfPerson(talkSessionsAll, "eunwoo-english", "eunwoo") : null;
+  /** 단어장에 남아 있는 영어 복습 항목 키 — null = 모름(전부 센다) */
+  const enLiveKeys: ReadonlySet<string> | null = enBooks
+    ? new Set(enBooks.flatMap((b) => (Array.isArray(b.entries) ? b.entries : []).map((e) => reviewItemKey("en-word", enWordKey(String(e?.word ?? ""))))))
+    : null;
+  /** 영역별 복습 출처 확인 집합 — 지금은 영어만(다른 영역은 null = 지금처럼) */
+  const liveKeysOf = (area: ReviewArea): ReadonlySet<string> | null => (area === "english" ? enLiveKeys : null);
+  /** 단어장(영어 복습 출처)을 읽었나 — 못 읽으면 지워진 단어장의 차례까지 세어 날짜가 적게 보일 수 있다 → known false */
+  const enBooksKnown = enBooks !== null;
   // ── 사람별 기록(SPEC §29-8) — 아래 기존 판정은 **영역 주인의 기록만** 본다(person 없는 기록 = 주인 → 지금 데이터에서 HEAD와 바이트 동일).
   // 주인 아닌 사람의 기록은 그 사람 트랙에 종류를 **덧붙인다**(그 사람 기록이 있을 때만 — 없으면 종류 자체를 만들지 않는다).
   const workoutCycles = workoutCyclesAll ? workoutCyclesOf(workoutCyclesAll, "appa") : null;
@@ -210,13 +230,18 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       lessons: p === "mama" ? [] : recordsOfPerson(momLessonsAll ?? [], "mom", p),
       tests: p === "mama" ? [] : recordsOfPerson(momTestsAll ?? [], "mom", p),
       momReviews: p === "mama" ? [] : (reviewSchedules ?? []).filter((r) => r.area === "mom" && reviewPersonOf(r) === p),
+      // 은우 영어(§29-9) — 그 사람의 단어장 시험·자유대화·영어 복습(주인 은우 칸은 비운다 — 기존 판정이 센다)
+      vocab: p === "eunwoo" ? [] : recordsOfPerson(vocabAll, "eunwoo-english", p),
+      talks: p === "eunwoo" ? [] : recordsOfPerson(talkSessionsAll ?? [], "eunwoo-english", p),
+      enReviews: p === "eunwoo" ? [] : (reviewSchedules ?? []).filter((r) => r.area === "english" && reviewPersonOf(r) === p),
       cycles,
       gymDone,
     };
   };
   type PersonExtras = ReturnType<typeof extrasOf>;
   const extras = Object.fromEntries(PERSONS.map((p) => [p, extrasOf(p)])) as Record<Person, PersonExtras>;
-  const hasExtras = (x: PersonExtras) => x.daily.length > 0 || x.jaReviews.length > 0 || x.lessons.length > 0 || x.tests.length > 0 || x.momReviews.length > 0 || x.gymDone.size > 0;
+  const hasExtras = (x: PersonExtras) =>
+    x.daily.length > 0 || x.jaReviews.length > 0 || x.lessons.length > 0 || x.tests.length > 0 || x.momReviews.length > 0 || x.vocab.length > 0 || x.talks.length > 0 || x.enReviews.length > 0 || x.gymDone.size > 0;
   // 🗽 사람별 영어회화 회차(replay 포함 — 한 판 판정은 isFullEnTalkSession 하나)
   const enTalkAll = enTalkSessions ?? [];
   const enTalkKnown = enTalkSessions !== null;
@@ -236,6 +261,10 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
     if (x.lessons.length > 0) tally.add("레슨", (m) => addRuns(m, x.lessons.filter(isFullMomLessonRecord).map((l) => l.startedAt)), (m) => addRuns(m, x.lessons.filter((l) => !isFullMomLessonRecord(l)).map((l) => l.startedAt)));
     if (x.tests.length > 0) tally.add("주간 테스트", (m) => addRuns(m, x.tests.filter(isFullMomTest).map((t) => t.startedAt)), (m) => addRuns(m, x.tests.filter((t) => !isFullMomTest(t)).map((t) => t.startedAt)));
     if (x.momReviews.length > 0) addReview(tally, "생활영어 복습", x.momReviews);
+    // 은우 영어(§29-9 6) — 단어장 시험·자유대화 한 판은 v2 판정 그대로(isFullQuiz · isFullTalk = 그 사람 발화 ≥ 3), 영어 복습은 출처가 남은 단어만 차례로
+    if (x.vocab.length > 0) tally.add("단어장 시험", (m) => addRuns(m, x.vocab.filter(isFullQuiz).map((q) => q.startedAt)), (m) => addRuns(m, x.vocab.filter((q) => !isFullQuiz(q)).map((q) => q.startedAt)));
+    if (x.talks.length > 0) tally.add("자유대화", (m) => addRuns(m, x.talks.filter(isFullTalk).map((t) => t.startedAt)), (m) => addRuns(m, x.talks.filter((t) => !isFullTalk(t)).map((t) => t.startedAt)));
+    if (x.enReviews.length > 0) addReview(tally, "영어 복습", x.enReviews, enLiveKeys);
     if (x.gymDone.size > 0) tally.add("운동", (m) => addDays(m, [...x.gymDone.keys()]));
   };
   /** 덧붙인 기록 중 오늘 가장 늦게 끝낸 것의 라벨(그 트랙에 오늘 다른 라벨이 없을 때만 쓴다) */
@@ -245,7 +274,11 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       xs.filter((r) => kstDateString(r.startedAt) === today).sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0))[0];
     const lesson = sameDay(x.lessons.filter(isFullMomLessonRecord));
     const test = sameDay(x.tests.filter(isFullMomTest));
+    const quiz = sameDay(x.vocab.filter(isFullQuiz));
+    const talk = sameDay(x.talks.filter(isFullTalk));
     const cands: { at: string; label: string }[] = [];
+    if (quiz) cands.push({ at: quiz.startedAt, label: "영어 단어장" });
+    if (talk) cands.push({ at: talk.startedAt, label: talkStreakLabel(talk) }); // 이미 "자유대화 · {주제}"
     if (daily) cands.push({ at: daily.startedAt, label: jaDailyStreakLabel(daily) }); // 이미 "오늘의 일본어 · Day n"(접두 중복 금지)
     if (lesson) cands.push({ at: lesson.startedAt, label: "생활영어 · 레슨" });
     if (test) cands.push({ at: test.startedAt, label: `생활영어 · 주간 테스트 · ${momStreakWeekKo(test.week)}` });
@@ -261,8 +294,8 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
   // 영역 주인의 복습만(§29-8 4 — 다른 사람 복습은 extras가 그 사람 트랙에)
   const reviewsOf = (area: ReviewArea) => (reviewSchedules ?? []).filter((r) => r.area === area && reviewPersonOf(r) === REVIEW_AREA_OWNER[area]);
   /** 복습 한 판 — 그날 +1. 복습은 했지만 한 판이 아닌 날은 "시작만 한 것"(§17-12) */
-  const addReview = (tally: RunTally, label: string, schedules: readonly ReviewScheduleRecord[]) => {
-    const full = reviewFullDays(schedules);
+  const addReview = (tally: RunTally, label: string, schedules: readonly ReviewScheduleRecord[], liveKeys: ReadonlySet<string> | null = null) => {
+    const full = reviewFullDays(schedules, liveKeys);
     tally.add(label, (m) => addDays(m, full), (m) => addDays(m, [...reviewDays(schedules)].filter((d) => !full.has(d))));
   };
 
@@ -465,7 +498,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
     const eunwooTally = createRunTally();
     eunwooTally.add("단어장 시험", (m) => addRuns(m, vocab.filter(isFullQuiz).map((q) => q.startedAt)), (m) => addRuns(m, vocab.filter((q) => !isFullQuiz(q)).map((q) => q.startedAt)));
     eunwooTally.add("자유대화", (m) => addRuns(m, talks.filter(isFullTalk).map((t) => t.startedAt)), (m) => addRuns(m, talks.filter((t) => !isFullTalk(t)).map((t) => t.startedAt)));
-    addReview(eunwooTally, "복습", reviewsOf("english"));
+    addReview(eunwooTally, "복습", reviewsOf("english"), liveKeysOf("english"));
     addEnTalk(eunwooTally, eTalk);
     addExtras(eunwooTally, extras.eunwoo);
     const eunwooT: TrackInput = {
@@ -626,7 +659,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       gymLabelsShared = workoutCycles && p.gymKnown ? gymLabels : null;
       const momRow = (momP: PersonV2 | null) =>
         momP && momT
-          ? buildRecentPerson({ who: "mom", person: momP, today, repairHint: repairHintText(momP.info), tracks: [{ key: "study", ...momT, tally: momTally, known: reviewsKnown && enTalkKnown && momAreaKnown && jaDailySessions !== null && workoutCyclesAll !== null }] })
+          ? buildRecentPerson({ who: "mom", person: momP, today, repairHint: repairHintText(momP.info), tracks: [{ key: "study", ...momT, tally: momTally, known: reviewsKnown && enTalkKnown && momAreaKnown && jaDailySessions !== null && workoutCyclesAll !== null && talkSessionsAll !== null && enBooksKnown }] })
           : null;
       body.recent = {
         days: recentDays(today),
@@ -636,7 +669,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
             person: p.eunwooP,
             today,
             repairHint: repairHintText(p.eunwooP.info),
-            tracks: [{ key: "study", ...p.eunwooT, tally: p.eunwooTally, known: talkSessions !== null && reviewsKnown && enTalkKnown && jaDailySessions !== null && workoutCyclesAll !== null && momLessonsAll !== null && momTestsAll !== null }],
+            tracks: [{ key: "study", ...p.eunwooT, tally: p.eunwooTally, known: talkSessions !== null && enBooksKnown && reviewsKnown && enTalkKnown && jaDailySessions !== null && workoutCyclesAll !== null && momLessonsAll !== null && momTestsAll !== null }],
           }),
           appa: buildRecentPerson({
             who: "appa",
@@ -648,7 +681,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
                 key: "lang",
                 ...p.langT,
                 tally: p.langTally,
-                known: !p.langFailed && !enFailed && reviewsKnown && jaSpeakingAttempts !== null && jaDailySessions !== null && toeicQuizzes !== null && toeicAttempts !== null && toeicFrameDrills !== null && enTalkKnown && momLessonsAll !== null && momTestsAll !== null,
+                known: !p.langFailed && !enFailed && reviewsKnown && jaSpeakingAttempts !== null && jaDailySessions !== null && toeicQuizzes !== null && toeicAttempts !== null && toeicFrameDrills !== null && enTalkKnown && momLessonsAll !== null && momTestsAll !== null && talkSessionsAll !== null && enBooksKnown,
               },
               { key: "gym", ...p.gymT, gymLabels, known: p.gymKnown },
             ],
@@ -666,7 +699,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
     "ja-daily": { person: "appa", days: null, byPerson: { mama: null, eunwoo: null } },
     "mom-english": { person: "mama", days: null, byPerson: { appa: null, eunwoo: null } },
     workout: { person: "appa", days: null, byPerson: { mama: null, eunwoo: null } },
-    "eunwoo-english": { person: "eunwoo", days: null },
+    "eunwoo-english": { person: "eunwoo", days: null, byPerson: { mama: null, appa: null } },
   });
   const market: MarketDaySource = {
     days: emptyMarketDays(),
@@ -688,7 +721,7 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       }
       if (enTalkKnown) market.enTalkBySubscription = enTalkProgressDays(enTalkAll);
       // 은우 영어 = {단어장 시험, 자유대화, 복습} — 영어회화는 자기 코스라 뺀다
-      if (talkSessions !== null && reviewsKnown) market.days["eunwoo-english"].days = kindDays(p.eunwooTally.kinds, ["단어장 시험", "자유대화", "복습"]);
+      if (talkSessions !== null && reviewsKnown && enBooksKnown) market.days["eunwoo-english"].days = kindDays(p.eunwooTally.kinds, ["단어장 시험", "자유대화", "복습"]);
       // ── 주인 아닌 사람(§29-4) — 그 사람 기록에서 같은 종류 부분집합(덧붙인 종류와 같은 판정 함수) ──
       const runDays = <T extends { startedAt: string }>(recs: readonly T[], full: (r: T) => boolean) => {
         const m = new Map<string, number>();
@@ -707,6 +740,13 @@ export async function computeStreakAssembly(store: StudyStore, today: string): P
       for (const who of ["appa", "eunwoo"] as const) {
         const x = extras[who];
         if (momLessonsAll !== null && momTestsAll !== null) market.days["mom-english"].byPerson![who] = new Set([...runDays(x.lessons, isFullMomLessonRecord), ...runDays(x.tests, isFullMomTest)]);
+      }
+      // 은우 영어(§29-9 7) — 그 사람의 단어장 시험·자유대화·영어 복습 한 판(덧붙인 종류와 같은 판정 함수 — 영어회화는 자기 코스라 뺀다)
+      for (const who of ["mama", "appa"] as const) {
+        const x = extras[who];
+        if (talkSessionsAll !== null && reviewsKnown && enBooksKnown) {
+          market.days["eunwoo-english"].byPerson![who] = new Set([...runDays(x.vocab, isFullQuiz), ...runDays(x.talks, isFullTalk), ...reviewFullDays(x.enReviews, enLiveKeys)]);
+        }
       }
     } catch (err) {
       console.error("[streak] 마켓 진도 입력 실패 — 마켓은 모름(known:false)으로 보낸다", err);

@@ -23,9 +23,13 @@
  * - 200 { ok:true, id, childTurnCount, sceneSaved, trimmed } — 같은 clientSessionId의 두 번째 요청도 같은 id의 200
  * - 400 { ok:false, error:"invalid_input"|"no_child_turn", messageKo, issues? }
  * - 500 { ok:false, error:"save_failed", messageKo }
+ *
+ * 사람(SPEC §29-9 4·9): `?person=`(화면이 📞 시작 때 고정한 사람 — 모든 끝 경로가 같은 값) — 없으면 주인(은우), 잘못된 값 400.
+ * 저장 레코드에 그 사람을 찍고(주인 포함), 같은 저장 키라도 **사람이 다르면** 기존 대화를 돌려주지 않는다(스토어 판정).
  */
 
 import { NextResponse } from "next/server";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { z } from "zod";
 import { TALK_LIMITS, TALK_TOPIC_KINDS, talkSaveTurnSchema, type TalkTopic, type TalkTurn } from "@/lib/ai/english/talk-schemas";
 import { isZonedIsoTimestamp } from "@/lib/kst";
@@ -112,6 +116,8 @@ function verifyTopic(t: z.infer<typeof topicSchema>): TalkTopic | null {
 }
 
 export async function POST(req: Request) {
+  const who = resolveRequestPerson(req, "eunwoo-english");
+  if (!who.ok) return who.response;
   let raw: unknown;
   try {
     raw = await req.json();
@@ -181,6 +187,7 @@ export async function POST(req: Request) {
         model: body.model,
         voice: body.voice,
         cards: sanitizeTalkCards(body.cards),
+        person: who.person,
       },
       scene,
       body.clientSessionId,

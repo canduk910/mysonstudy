@@ -228,7 +228,7 @@ class FakeTalkTransport implements TalkTransport {
     this.handlers = handlers;
     let info: TalkConnectSuccess;
     try {
-      info = await postTalkConnect({ sdp: FAKE_OFFER_SDP, topic: args.topic, speed: args.speed });
+      info = await postTalkConnect({ sdp: FAKE_OFFER_SDP, topic: args.topic, speed: args.speed }, undefined, args.person);
     } catch (err) {
       if (!(err instanceof TalkConnectError) || (err.code !== "no_api_key" && err.code !== "connect_failed" && err.code !== "network")) throw err;
       info = { ok: true, sdp: "v=0", callId: null, topic: localTopic(args.topic), model: "fake-realtime", voice: "fake" };

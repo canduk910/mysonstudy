@@ -60,6 +60,8 @@ import type { VocabQuizItem } from "@/lib/store";
 import type { VocabQuizSubmitRequest, VocabQuizSubmitResponse } from "@/lib/vocab-quiz-contract";
 import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import StreakFinishHint from "@/components/streak-finish-hint";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 import s from "./vocab-speak-quiz-runner.module.css";
 
 interface VocabSpeakQuizRunnerProps {
@@ -73,6 +75,8 @@ interface VocabSpeakQuizRunnerProps {
   stats: Record<string, KidSpeakStatLike>;
   /** "wrong" = 오답노트에서 온 다시 말하기(문구만 다르다) */
   variant: "all" | "wrong";
+  /** 누구의 시험인가(SPEC §29-9) — 저장은 그 사람 기록으로, 링크는 지금 사람 경로 유지. 없으면 주인 옛 경로 */
+  view?: PersonView;
 }
 
 type Phase = "intro" | "question" | "results";
@@ -107,7 +111,7 @@ function audioFileName(type: string): string {
   return "word.webm";
 }
 
-export default function VocabSpeakQuizRunner({ id, titleKo, dayLabel, pool, stats, variant }: VocabSpeakQuizRunnerProps) {
+export default function VocabSpeakQuizRunner({ id, titleKo, dayLabel, pool, stats, variant, view = ownerView("eunwoo-english") }: VocabSpeakQuizRunnerProps) {
   usePhraseHelperBlock(); // 시험·응답 중에는 표현 도우미를 띄우지 않는다(SPEC §22-3)
 
   const [words, setWords] = useState<KidSpeakPoolItem[] | null>(null);
@@ -266,7 +270,7 @@ export default function VocabSpeakQuizRunner({ id, titleKo, dayLabel, pool, stat
       items,
     };
     try {
-      const res = await fetch(`/api/english/vocab/${id}/quiz`, {
+      const res = await personFetch(view.person, `/api/english/vocab/${id}/quiz`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -505,7 +509,7 @@ export default function VocabSpeakQuizRunner({ id, titleKo, dayLabel, pool, stat
   }
 
   const backToBook = (
-    <Link href={`/english/vocab/${id}`} className="u-btn u-btn-secondary" onClick={() => stopSpeaking()}>
+    <Link href={areaHref(view, `/english/vocab/${id}`)} className="u-btn u-btn-secondary" onClick={() => stopSpeaking()}>
       <span aria-hidden>📖</span> 단어장으로
     </Link>
   );
@@ -597,7 +601,7 @@ export default function VocabSpeakQuizRunner({ id, titleKo, dayLabel, pool, stat
             <button type="button" className="u-btn u-btn-primary" onClick={again}>
               <span aria-hidden>🔁</span> 다시 하기
             </button>
-            <Link href={`/english/vocab/${id}/wrong`} className="u-btn u-btn-secondary">
+            <Link href={areaHref(view, `/english/vocab/${id}/wrong`)} className="u-btn u-btn-secondary">
               <span aria-hidden>📕</span> 오답노트
             </Link>
             {backToBook}

@@ -93,6 +93,8 @@ import type {
 } from "openai/resources/realtime/realtime";
 import type { TalkAppOrigin, TalkCard, TalkTopicWord } from "./ai/english/talk-schemas";
 import { MicError, type MicStreamHandle } from "./mic-session";
+import { personFetch, withPersonQuery } from "./person-fetch";
+import type { Person } from "./person-scope";
 import {
   createTalkBargeIn,
   reduceTalkBargeIn,
@@ -229,6 +231,8 @@ export interface TalkTransportHandlers {
 export interface TalkConnectArgs {
   topic: TalkTopicRequest;
   speed: TalkSpeed;
+  /** 누구의 대화인가(SPEC §29-9 9) — 연결 요청에 `?person=`(서버는 검증만 — 선생님 지시문은 그대로). **필수**(QA F2 — 빠뜨리면 조용히 은우가 되던 구멍) */
+  person: Person;
 }
 
 export interface TalkTransport {
@@ -260,11 +264,11 @@ export class TalkConnectError extends Error {
   }
 }
 
-/** `/api/english/talk/connect` 호출(실제·가짜 전송 공용). 실패는 TalkConnectError. */
-export async function postTalkConnect(body: TalkConnectRequest, signal?: AbortSignal): Promise<TalkConnectSuccess> {
+/** `/api/english/talk/connect` 호출(실제·가짜 전송 공용). 실패는 TalkConnectError. person = 누구의 대화인가(§29-9 9 — **필수**, 기본값 없음 · QA F2) */
+export async function postTalkConnect(body: TalkConnectRequest, signal: AbortSignal | undefined, person: Person): Promise<TalkConnectSuccess> {
   let res: Response;
   try {
-    res = await fetch("/api/english/talk/connect", {
+    res = await personFetch(person, "/api/english/talk/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -327,7 +331,7 @@ export class WebRtcTalkTransport implements TalkTransport {
     await pc.setLocalDescription(offer);
     const timeout = setTimeout(() => this.abort.abort(), TALK_CONNECT_CLIENT_TIMEOUT_MS);
     try {
-      const info = await postTalkConnect({ sdp: offer.sdp ?? "", topic: args.topic, speed: args.speed }, this.abort.signal);
+      const info = await postTalkConnect({ sdp: offer.sdp ?? "", topic: args.topic, speed: args.speed }, this.abort.signal, args.person);
       if (this.closed) return info;
       await pc.setRemoteDescription({ type: "answer", sdp: info.sdp });
       return info;
@@ -481,6 +485,11 @@ export interface TalkCallOptions {
   audio: HTMLAudioElement;
   /** 시작 화면이 고른 주제의 한국어 라벨(연결 전 헤더 표시용) */
   labelKo: string;
+  /**
+   * 누구의 대화인가(SPEC §29-9 4·9) — 📞 시작 때 **한 번 고정**해 연결·장면·화면 카드·hangup·저장(모든 끝 경로 — 정상 끝·숨김·pagehide·
+   * 재시도·뒤로가기 정리)까지 같은 사람으로 간다(`controller.person`). **필수**(QA F2 — postWorkout과 같은 이유: 빠뜨리면 조용히 은우 기록이 된다).
+   */
+  person: Person;
   /** 전송 만들기(기본 createTalkTransport). eval이 합성 이벤트 전송을 넣으려고 둔 주입점이다 — 화면은 넘기지 않는다 */
   createTransport?: (mic: MediaStream, audio: HTMLAudioElement) => Promise<TalkTransport>;
   /**
@@ -654,8 +663,12 @@ export class TalkCallController {
   private snapshot: TalkSnapshot;
   private disposed = false;
 
+  /** 이 통화의 사람 — 시작 때 고정(§29-9 9). 저장 화면이 이 값을 그대로 쓴다 */
+  readonly person: Person;
+
   constructor(opts: TalkCallOptions) {
     this.opts = opts;
+    this.person = opts.person;
     this.timescale = readTalkDebugTimescale();
     this.fake = readTalkDebugFake();
     this.hints = createTalkHints(talkHintTimings(this.timescale));
@@ -753,7 +766,7 @@ export class TalkCallController {
     }
     try {
       const info = await this.transport.connect(
-        { topic: this.opts.topic, speed: this.opts.speed },
+        { topic: this.opts.topic, speed: this.opts.speed, person: this.person },
         {
           onEvent: (ev) => this.onServerEvent(ev),
           onOpen: () => this.onOpen(),
@@ -778,7 +791,7 @@ export class TalkCallController {
    */
   private async loadScene(): Promise<void> {
     try {
-      const res = await fetch("/api/english/talk/scene", {
+      const res = await personFetch(this.person, "/api/english/talk/scene", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ topic: this.opts.topic }),
@@ -1233,7 +1246,7 @@ export class TalkCallController {
       if (override) {
         data = await override;
       } else {
-        const res = await fetch(TALK_CARDS_URL, {
+        const res = await personFetch(this.person, TALK_CARDS_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
@@ -1483,12 +1496,12 @@ export class TalkCallController {
     const body = JSON.stringify({ callId });
     try {
       if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-        if (navigator.sendBeacon(TALK_HANGUP_URL, new Blob([body], { type: "text/plain;charset=UTF-8" }))) return;
+        if (navigator.sendBeacon(withPersonQuery(TALK_HANGUP_URL, this.person), new Blob([body], { type: "text/plain;charset=UTF-8" }))) return;
       }
     } catch {
       /* 아래 fetch로 */
     }
-    void fetch(TALK_HANGUP_URL, { method: "POST", body, keepalive: true }).catch(() => {});
+    void personFetch(this.person, TALK_HANGUP_URL, { method: "POST", body, keepalive: true }).catch(() => {});
   }
 
   /**

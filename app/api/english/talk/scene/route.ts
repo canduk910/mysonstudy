@@ -12,12 +12,13 @@
  *
  * 응답(lib/talk-contract.ts `TalkSceneResponse`):
  * - 200 { ok:true, dataUrl, sceneEn, note, model }   ← note = 선생님에게 넣을 안내(TALK_SCENE_NOTE 치환, 서버 조립)
- * - 400 invalid_input · 404 vocab_not_found
+ * - 400 (`?person=` 값이 잘못돼도 — §29-9 9, 키 검사·과금 전) invalid_input · 404 vocab_not_found
  * - 501 { ok:false, error:"no_api_key", messageKo }
  * - 500 { ok:false, error:"image_failed", messageKo }
  */
 
 import { NextResponse } from "next/server";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { z } from "zod";
 import { buildTalkSceneNote } from "@/lib/ai/english/talk-prompts";
 import type { TalkSceneRequest, TalkSceneResponse } from "@/lib/talk-contract";
@@ -60,6 +61,10 @@ export async function POST(req: Request) {
   }
 
   // 키 검사 — 사진 생성·스토어 읽기보다 먼저
+  // 사람(SPEC §29-9 9) — 검증만(잘못된 값 400 — 과금 호출 전). 선생님 지시문·공급자 입력에는 싣지 않는다
+  const who = resolveRequestPerson(req, "eunwoo-english");
+  if (!who.ok) return who.response;
+
   if (!hasTalkApiKey()) {
     return json({ ok: false, error: "no_api_key", messageKo: "AI 키가 없어 그림을 만들지 않았어요." }, 501);
   }

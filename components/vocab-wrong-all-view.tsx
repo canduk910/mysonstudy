@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useEffect } from "react";
 import { prefetchSpeech, speak } from "@/lib/speech";
 import { MASTERY_STREAK } from "@/lib/vocab-mastery";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 import s from "./vocab-wrong-all-view.module.css";
 
 /** 통합 오답노트의 한 단어(미졸업 오답만) */
@@ -47,9 +48,11 @@ interface VocabWrongAllViewProps {
   groups: WrongDayGroup[];
   /** 전체 남은 오답 수(모든 DAY 합) */
   totalOpen: number;
+  /** 누구의 화면인가(SPEC §29-9) — 링크는 지금 사람 경로 유지. 없으면 주인 옛 경로 */
+  view?: PersonView;
 }
 
-export default function VocabWrongAllView({ groups, totalOpen }: VocabWrongAllViewProps) {
+export default function VocabWrongAllView({ groups, totalOpen, view = ownerView("eunwoo-english") }: VocabWrongAllViewProps) {
   // 모든 DAY의 오답 단어 🔊를 미리 받아 둔다(상한은 speech.ts가 건다).
   useEffect(() => prefetchSpeech(groups.flatMap((g) => g.words.map((w) => w.word)), "en-US"), [groups]);
   return (
@@ -74,7 +77,7 @@ export default function VocabWrongAllView({ groups, totalOpen }: VocabWrongAllVi
           <section key={g.id} className={s.group} aria-label={`${g.titleKo} 오답`}>
             <div className={s.groupHead}>
               <div className={s.groupTitleBlock}>
-                <Link href={`/english/vocab/${g.id}/wrong`} className={s.groupTitle}>
+                <Link href={areaHref(view, `/english/vocab/${g.id}/wrong`)} className={s.groupTitle}>
                   📕 {g.titleKo}
                 </Link>
                 {g.dayLabel && g.dayLabel !== g.titleKo ? (
@@ -127,7 +130,7 @@ export default function VocabWrongAllView({ groups, totalOpen }: VocabWrongAllVi
             )}
 
             {openCount > 0 ? (
-              <Link href={`/english/vocab/${g.id}/quiz?mode=wrong`} className={`u-btn u-btn-primary ${s.reviewBtn}`}>
+              <Link href={areaHref(view, `/english/vocab/${g.id}/quiz?mode=wrong`)} className={`u-btn u-btn-primary ${s.reviewBtn}`}>
                 <span aria-hidden>🔁</span> 이 DAY 오답 {openCount}개 다시 풀기
               </Link>
             ) : null}
@@ -136,7 +139,7 @@ export default function VocabWrongAllView({ groups, totalOpen }: VocabWrongAllVi
       })}
 
       <div className={s.footer}>
-        <Link href="/english/vocab" className="u-btn u-btn-secondary">
+        <Link href={areaHref(view, "/english/vocab")} className="u-btn u-btn-secondary">
           <span aria-hidden>📓</span> 단어장 목록
         </Link>
       </div>

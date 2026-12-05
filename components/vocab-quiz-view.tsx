@@ -38,6 +38,8 @@ import {
 import type { ReviewQuestion } from "@/lib/vocab-review";
 import { prefetchSpeech, speak, stopSpeaking } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 import type { VocabQuizItem } from "@/lib/store";
 import type { VocabQuizSubmitRequest, VocabQuizSubmitResponse } from "@/lib/vocab-quiz-contract";
 import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
@@ -73,6 +75,8 @@ interface VocabQuizViewProps {
    * 별도 레코드가 된다(P2 무오염). 오답복습 모드에는 넘기지 않는다.
    */
   relationSource?: RelationSourceEntry[];
+  /** 누구의 시험인가(SPEC §29-9) — 저장은 그 사람 기록으로(`?person=`), 링크는 지금 사람 경로 유지. 없으면 주인 옛 경로 */
+  view?: PersonView;
 }
 
 /** 세션 결과 저장 상태 — 끝/중단 시 1회 POST의 진행을 화면에 표시한다 */
@@ -114,6 +118,7 @@ export default function VocabQuizView({
   mode = "def-to-word",
   reviewQuestions,
   relationSource,
+  view = ownerView("eunwoo-english"),
 }: VocabQuizViewProps) {
   usePhraseHelperBlock(); // 시험·응답 중에는 표현 도우미를 띄우지 않는다(SPEC §22-3)
   const isReview = mode === "wrong-review"; // 오답복습이면 문구를 "다시 풀기" 톤으로 바꾼다
@@ -248,7 +253,7 @@ export default function VocabQuizView({
       const results = await Promise.all(
         posts.map(async (p) => {
           const body: VocabQuizSubmitRequest = { mode: p.mode, startedAt, finishedAt, items: p.items };
-          const res = await fetch(`/api/english/vocab/${id}/quiz`, {
+          const res = await personFetch(view.person, `/api/english/vocab/${id}/quiz`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
@@ -313,7 +318,7 @@ export default function VocabQuizView({
   }
 
   const backToBook = (
-    <Link href={`/english/vocab/${id}`} className="u-btn u-btn-secondary">
+    <Link href={areaHref(view, `/english/vocab/${id}`)} className="u-btn u-btn-secondary">
       <span aria-hidden>📖</span> 단어장으로
     </Link>
   );

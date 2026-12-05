@@ -22,6 +22,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import TalkTitleEditor from "@/components/talk-title-editor";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 import { lockBodyScroll } from "@/lib/scroll-lock";
 import { speakQueue, unlockSpeechPlayback } from "@/lib/speech";
 import {
@@ -69,6 +71,7 @@ export default function TalkReviewView({
   turns,
   explanations,
   debug = false,
+  view = ownerView("eunwoo-english"),
 }: {
   id: string;
   titleKo: string;
@@ -82,6 +85,8 @@ export default function TalkReviewView({
   explanations: TalkExplanation[];
   /** 출처 칩을 보인다(`?debug=1`) */
   debug?: boolean;
+  /** 누구의 대화인가(SPEC §29-9 4·9) — 설명·이름·삭제·그림 요청에 그 사람을 싣는다(서버가 사람이 다르면 404). 없으면 주인 옛 경로 */
+  view?: PersonView;
 }) {
   const router = useRouter();
   const sentencesByTurn = useMemo(() => turns.map((t) => splitTalkSentences(t.text)), [turns]);
@@ -171,7 +176,7 @@ export default function TalkReviewView({
     setSheet({ turnIndex, sentenceIndex, speaker: turn.speaker, sentence, status: "loading", explanation: null, messageKo: null });
     void (async () => {
       try {
-        const res = await fetch(`/api/english/talk/${encodeURIComponent(id)}/explain`, {
+        const res = await personFetch(view.person, `/api/english/talk/${encodeURIComponent(id)}/explain`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ turnIndex, sentenceIndex }),
@@ -198,10 +203,10 @@ export default function TalkReviewView({
     setDeleting(true);
     setErrorKo(null);
     try {
-      const res = await fetch(`/api/english/talk/${encodeURIComponent(id)}`, { method: "DELETE" });
+      const res = await personFetch(view.person, `/api/english/talk/${encodeURIComponent(id)}`, { method: "DELETE" });
       const data = (await res.json().catch(() => null)) as TalkDeleteResponse | null;
       if ((res.ok && data?.ok) || res.status === 404) {
-        router.push("/english/talk");
+        router.push(areaHref(view, "/english/talk"));
         router.refresh();
         return;
       }
@@ -214,12 +219,12 @@ export default function TalkReviewView({
   }
 
   const exp = sheet?.explanation ?? null;
-  const sceneSrc = sceneImageId !== null && !imageFailed ? talkImageHref(sceneImageId) : null;
+  const sceneSrc = sceneImageId !== null && !imageFailed ? talkImageHref(sceneImageId, view.person) : null;
   const hasPictures = sceneSrc !== null || cards.length > 0;
 
   return (
     <>
-      <TalkTitleEditor id={id} titleKo={titleKo} />
+      <TalkTitleEditor id={id} titleKo={titleKo} person={view.person} />
       <p className="t-caption mt-1 flex flex-wrap items-center gap-1.5">
         <span className="u-chip">주제 · {topicLabelKo}</span>
         <span className="u-chip">은우 {childTurnCount}번 말함</span>

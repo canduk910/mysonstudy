@@ -89,6 +89,7 @@ import {
   decideToeicQuizWithId,
   toeicRecordingUploadOutcome,
   ToeicAnswerChangedError,
+  VocabBookGoneError,
   type StartToeicRetakeResult,
   type FinishToeicRetakeResult,
   type AddToeicQuizWithIdResult,
@@ -223,7 +224,7 @@ import {
 import { decodeToeicGuideFromFirestore, encodeToeicGuideForFirestore } from "./toeic-firestore-codec";
 // 아빠의 운동(§19-4) — 판정·정규화는 파일 백엔드(store.ts)와 **같은 순수 함수**라 두 백엔드가 안 갈린다(런타임 의존성 ./kst뿐).
 import { decideInjury, decideLog, decideStart, decideUndo, isWorkoutCycleOf, normalizeWorkoutCycle, type WorkoutCycleRecord } from "./workout";
-import { AREA_OWNER, type Person } from "./person-scope";
+import { AREA_OWNER, personFieldKeep, personFieldOf, personOfRecord, type Person } from "./person-scope";
 // 단어장 보강(V3) 저장이 받는 완성형 entry 타입 — store는 VocabEntry를 재수출하지 않는다.
 import type { VocabEnrichItem, VocabEntry } from "./ai/english/vocabbook-schemas";
 // 보강 결과를 트랜잭션 안의 현재 entries에 얹는 순수 함수 — file 백엔드와 같은 함수(2026-11-25 경합 정리).
@@ -641,6 +642,9 @@ function toVocabQuiz(id: string, d: DocumentData): VocabQuizRecord {
     startedAt: toIso(d.startedAt),
     finishedAt: toNullable(d.finishedAt as string | null),
     items,
+    // 누가 본 시험인가(SPEC §29-9 1·9) — 필드를 골라 담는 변환이라 여기서 빼먹으면 프로덕션(Firestore)에서만 모든 시험이 은우 것으로 읽힌다.
+    // 키가 있으면 값 그대로(모르는 값 = 누구 것도 아님), 없으면 만들지 않는다(옛 문서 = 주인)
+    ...personFieldKeep(d),
   };
 }
 
@@ -1209,38 +1213,66 @@ export class FirestoreStore implements StudyStore {
     return toVocabBook(updated.id, updated.data()!);
   }
 
-  async deleteVocabBook(id: string): Promise<DeleteVocabBookResult> {
+  async deleteVocabBook(id: string, opts: { guardOwner?: Person } = {}): Promise<DeleteVocabBookResult> {
     // 개발 환경에서 실데이터를 지우는 것을 막는다 (2026-08-17 사고 — lib/prod-guard.ts)
     assertDestructiveAllowed("deleteVocabBook");
     const ref = this.vocabBooks().doc(id);
-    const snap = await ref.get();
-    if (!snap.exists) return { ok: false };
-
-    // 그 단어장의 시험 세션(V4)까지 함께 지운다 — deleteBook과 같은 규약(where 필터만 쿼리, batch 삭제).
-    // 단어장 문서를 **마지막에** 지워 중간 실패 시 "단어장 없는 유령 퀴즈"가 남지 않게 한다.
-    const quizSnap = await this.vocabQuizzes().where("bookId", "==", id).get();
-    const refs = [...quizSnap.docs.map((d) => d.ref), ref];
-    const db = getDb();
-    for (let i = 0; i < refs.length; i += BATCH_LIMIT) {
-      const batch = db.batch();
-      for (const r of refs.slice(i, i + BATCH_LIMIT)) batch.delete(r);
-      await batch.commit();
+    const quizQuery = this.vocabQuizzes().where("bookId", "==", id);
+    const owner = opts.guardOwner;
+    // 판정(존재·다른 가족 기록 — SPEC §29-9 10 · 409 shared_history)과 삭제를 **한 트랜잭션**으로(Codex 리뷰 p2_1 3 · QA P3-2).
+    // 시험 저장(addVocabQuiz)도 같은 트랜잭션 안에서 단어장 문서를 읽으므로 둘이 직렬화된다 — 판정과 삭제 사이에 끼어든 남의 시험이 고아로
+    // 남거나 409 판정을 우회하지 않는다. 쓰기 한도(500) 안이면 전부 이 트랜잭션에서 지운다(가족 규모 — 단어장 하나의 시험은 수십 판).
+    const result = await getDb().runTransaction(async (tx): Promise<DeleteVocabBookResult & { overflow?: DocumentReference[] }> => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return { ok: false };
+      const quizSnap = await tx.get(quizQuery);
+      // 읽은 세션 그대로 판정(toVocabQuiz가 person을 지킨다)
+      if (owner !== undefined && quizSnap.docs.some((d) => personOfRecord(toVocabQuiz(d.id, d.data()), "eunwoo-english") !== owner)) {
+        return { ok: false, sharedHistory: true };
+      }
+      const quizRefs = quizSnap.docs.map((d) => d.ref);
+      if (quizRefs.length + 1 <= BATCH_LIMIT) {
+        for (const r of quizRefs) tx.delete(r);
+        tx.delete(ref);
+        return { ok: true };
+      }
+      // 한도를 넘는 드문 경우 — 단어장 문서를 먼저 지워(이후 시험 저장은 VocabBookGoneError) 트랜잭션 밖에서 시험을 나눠 지운다
+      tx.delete(ref);
+      return { ok: true, overflow: quizRefs };
+    });
+    if (result.overflow) {
+      const db = getDb();
+      for (let i = 0; i < result.overflow.length; i += BATCH_LIMIT) {
+        const batch = db.batch();
+        for (const r of result.overflow.slice(i, i + BATCH_LIMIT)) batch.delete(r);
+        await batch.commit();
+      }
     }
-    return { ok: true };
+    return result.sharedHistory ? { ok: false, sharedHistory: true } : { ok: result.ok };
   }
 
   // ---- vocabQuizzes (V4, 계획 §V4) ----
 
   async addVocabQuiz(input: NewVocabQuiz): Promise<VocabQuizRecord> {
     const ref = this.vocabQuizzes().doc();
+    const { person: _person, ...rest } = input;
     const record: VocabQuizRecord = {
-      ...input,
+      ...rest,
       // 저장 계층이 마지막 관문 — items의 undefined를 조인다(파일 백엔드와 같은 정규화, Firestore 거부 방어).
       items: input.items.map(normalizeVocabQuizItem),
       id: ref.id,
+      // 누가 본 시험인가(§29-9 1) — 올바른 값만(undefined 키를 만들지 않는다 — Firestore 거부)
+      ...personFieldOf(input),
     };
     const { id: _id, ...data } = record; // 문서 ID가 곧 id — 본문에 중복 저장하지 않는다
-    await ref.set(data);
+    // 단어장 존재 확인과 쓰기를 한 트랜잭션으로 — 삭제 트랜잭션(deleteVocabBook)과 단어장 문서에서 직렬화된다(Codex 리뷰 p2_1 3).
+    // 없으면 쓰지 않고 던진다(라우트 404 vocabbook_not_found)
+    const bookRef = this.vocabBooks().doc(input.bookId);
+    await getDb().runTransaction(async (tx) => {
+      const book = await tx.get(bookRef);
+      if (!book.exists) throw new VocabBookGoneError(input.bookId);
+      tx.create(ref, data);
+    });
     return record;
   }
 
@@ -2099,7 +2131,8 @@ export class FirestoreStore implements StudyStore {
       const snap = await this.talkSessions().doc(saveId).get();
       if (snap.exists) {
         const current = toTalkSession(snap.id, snap.data()!);
-        if (current.startedAt === input.startedAt) return { record: current, created: false };
+        // 같은 대화 = 같은 시작 시각 + 같은 사람(§29-9 9 — 파일 백엔드와 같은 판정)
+        if (current.startedAt === input.startedAt && personOfRecord(current, "eunwoo-english") === personOfRecord(input, "eunwoo-english")) return { record: current, created: false };
       }
       // 키 충돌(같은 키에 다른 대화)이나 같은 id의 그림만 남은 경우 — 남의 문서를 덮지 않고 자동 id로 새로 만든다
       return { record: await write(this.talkSessions().doc().id), created: true };

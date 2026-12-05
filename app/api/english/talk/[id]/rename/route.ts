@@ -11,6 +11,8 @@
  */
 
 import { NextResponse } from "next/server";
+import { personOfRecord } from "@/lib/person-scope";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { z } from "zod";
 import { isFirestoreDocId } from "@/lib/reorder-contract";
 import { getStore } from "@/lib/store";
@@ -35,6 +37,9 @@ function json(body: TalkRenameResponse, status = 200) {
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // 사람(SPEC §29-9 4) — 자기 대화만 이름을 바꾼다(다른 사람 대화는 404). 잘못된 값 400
+  const who = resolveRequestPerson(req, "eunwoo-english");
+  if (!who.ok) return who.response;
   let raw: unknown;
   try {
     raw = await req.json();
@@ -56,7 +61,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!isFirestoreDocId(id)) return json({ ok: false, error: "talk_not_found", messageKo: "대화를 찾지 못했어요." }, 404);
   try {
     const store = getStore();
-    if (!isRenderableTalkSession(await store.getTalkSession(id))) {
+    const current = await store.getTalkSession(id);
+    if (!isRenderableTalkSession(current) || personOfRecord(current, "eunwoo-english") !== who.person) {
       return json({ ok: false, error: "talk_not_found", messageKo: "대화를 찾지 못했어요. 지워졌을 수 있어요." }, 404);
     }
     const updated = await store.updateTalkSessionTitle(id, parsed.data.titleKo);

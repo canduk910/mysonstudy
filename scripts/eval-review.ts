@@ -576,10 +576,12 @@ async function recordChecks(): Promise<void> {
   // 일본어 러너 본문은 사람별 기록(§29-8 5)으로 components/area-pages/ja-daily-pages.tsx(JaReviewBody)로 옮겼다 — 페이지(옛 경로·사람 경로)는 force-dynamic 얇은 껍데기
   const jaReviewPage = src("../app/japanese/review/page.tsx");
   const jaReviewBody = src("../components/area-pages/ja-daily-pages.tsx");
-  const pages = [src("../app/english/review/page.tsx"), `${jaReviewPage}\n${jaReviewBody}`, src("../app/toeic/review/page.tsx")];
+  // 은우 영어 러너 본문도 사람별 기록 P2(§29-9 5)로 components/area-pages/english-pages.tsx(EnglishReviewBody)로 옮겼다
+  const enPagesSrc = src("../components/area-pages/english-pages.tsx");
+  const pages = [`${src("../app/english/review/page.tsx")}\n${enPagesSrc}`, `${jaReviewPage}\n${jaReviewBody}`, src("../app/toeic/review/page.tsx")];
   add(A, "러너 페이지 셋: force-dynamic · loadReviewQueue · 영역 맞음 · 은우는 문제 맞히기 러너(§23-11)", ["appa", "mama", "eunwoo"].every((p) => /export const dynamic = "force-dynamic"/.test(src(`../app/${p}/japanese/review/page.tsx`))) && pages.every((p) => /export const dynamic = "force-dynamic"/.test(p) && /loadReviewQueue\(/.test(p)) && /loadReviewQueue\("english"/.test(pages[0]) && /loadReviewQueue\("japanese"/.test(pages[1]) && /loadReviewQueue\("toeic"/.test(pages[2]) && /<ReviewQuizRunner/.test(pages[0]) && /buildEnglishReviewQuiz\(q\.cards, books, today\)/.test(pages[0]) && !/ReviewRunner\b/.test(pages[0].replace(/ReviewQuizRunner/g, "")));
-  const hubs = ["../app/english/page.tsx", "../app/japanese/page.tsx", "../app/toeic/page.tsx"].map(src);
-  add(A, "허브 셋에 오늘의 복습 카드(영역·말투 맞음)", /<ReviewTodayCard area="english" tone="kid" \/>/.test(hubs[0]) && /<ReviewTodayCard area="japanese" tone="adult" \/>/.test(hubs[1]) && /<ReviewTodayCard area="toeic" tone="adult" \/>/.test(hubs[2]));
+  const hubs = [enPagesSrc, "../app/japanese/page.tsx", "../app/toeic/page.tsx"].map((f, i) => (i === 0 ? f : src(f)));
+  add(A, "허브 셋에 오늘의 복습 카드(영역·말투 맞음 — 은우 영어 허브 몸통은 그 사람 view로)", /<ReviewTodayCard area="english" tone="kid" view=\{view\} \/>/.test(hubs[0]) && /<EnglishHubBody view=\{ownerView\("eunwoo-english"\)\} \/>/.test(src("../app/english/page.tsx")) && /<ReviewTodayCard area="japanese" tone="adult" \/>/.test(hubs[1]) && /<ReviewTodayCard area="toeic" tone="adult" \/>/.test(hubs[2]));
   const rec = src("../app/api/review/record/route.ts");
   add(A, "기록 라우트: 키 검사 없음 · zod 양방향 계약 · 영역-키 불일치 400", !/OPENAI_API_KEY/.test(rec) && /requestMatchesSchema/.test(rec) && /isReviewItemKeyOfArea\(v\.itemKey, v\.area\)/.test(rec));
 }
@@ -963,15 +965,65 @@ await weakWordChecks();
   add(A, "정규화 왕복 — person 유지 · id는 사람 규칙으로 다시 계산", !!nm && nm.person === "mama" && nm.id === reviewDocId("japanese", "ja-word:猫", "mama"), nm ? nm.id : "null");
   add(
     A,
-    "출처 — 주인 아닌 사람은 사람별 기록 출처만(일본어는 오늘의 일본어 N5 단어 · 엄마는 생활영어 문장) · 은우 영어·토익은 주인만",
-    reviewSourcesFor("japanese", "mama").length >= 1 && reviewSourcesFor("japanese", "mama").length < reviewSourcesFor("japanese", "appa").length && reviewSourcesFor("mom", "appa").length >= 1 && reviewSourcesFor("toeic", "mama").length === 0 && reviewSourcesFor("english", "appa").length === 0,
+    "출처 — 주인 아닌 사람은 사람별 기록 출처만(일본어는 오늘의 일본어 N5 단어 · 엄마는 생활영어 문장 · 은우 영어는 P2로 단어장 시험 단어) · 토익은 주인만",
+    reviewSourcesFor("japanese", "mama").length >= 1 && reviewSourcesFor("japanese", "mama").length < reviewSourcesFor("japanese", "appa").length && reviewSourcesFor("mom", "appa").length >= 1 && reviewSourcesFor("toeic", "mama").length === 0 && reviewSourcesFor("english", "appa").map((r) => r.kind).join() === "en-word" && reviewSourcesFor("english", "mama").length === reviewSourcesFor("english", "eunwoo").length,
     `ja mama ${reviewSourcesFor("japanese", "mama").length}/${reviewSourcesFor("japanese", "appa").length}`,
   );
   add(
     A,
-    "사람 파라미터 — 없으면 주인 · 열린 영역(일본어·엄마)은 다른 사람 가능 · 토익·은우 영어의 다른 사람·모르는 값 400",
-    JSON.stringify(parseReviewPerson(null, "japanese")) === '{"ok":true,"person":"appa"}' && parseReviewPerson("eunwoo", "japanese").ok && parseReviewPerson("appa", "mom").ok && !parseReviewPerson("mama", "toeic").ok && !parseReviewPerson("appa", "english").ok && !parseReviewPerson("x", "mom").ok,
+    "사람 파라미터 — 없으면 주인 · 열린 영역(일본어·엄마·은우 영어 P2)은 다른 사람 가능 · 토익의 다른 사람·모르는 값 400",
+    JSON.stringify(parseReviewPerson(null, "japanese")) === '{"ok":true,"person":"appa"}' && parseReviewPerson("eunwoo", "japanese").ok && parseReviewPerson("appa", "mom").ok && !parseReviewPerson("mama", "toeic").ok && parseReviewPerson("appa", "english").ok && JSON.stringify(parseReviewPerson(null, "english")) === '{"ok":true,"person":"eunwoo"}' && !parseReviewPerson("x", "mom").ok && !parseReviewPerson("x", "english").ok,
   );
+  // P1 배포분 Codex 리뷰 3(§29-9 13) — 기록 API는 그 사람에게 열린 종류만: 엄마·은우의 일본어 단어장·한자(ja-word·ja-kanji)는 400, 오늘의 일본어 N5 단어는 저장
+  const { reviewKindOpenFor } = await import("../lib/review-server");
+  const recSrc = src("../app/api/review/record/route.ts");
+  add(
+    A,
+    "기록 종류 — 엄마·은우의 ja-word·ja-kanji 거부 · 아빠는 전부 · 영어 en-word는 셋 다(P2) · 라우트가 parseReviewItemKey → reviewKindOpenFor로 400",
+    !reviewKindOpenFor("japanese", "mama", "ja-word") && !reviewKindOpenFor("japanese", "eunwoo", "ja-kanji") && reviewKindOpenFor("japanese", "appa", "ja-word") && reviewKindOpenFor("japanese", "appa", "ja-kanji") &&
+      reviewSourcesFor("japanese", "mama").every((r) => reviewKindOpenFor("japanese", "mama", r.kind)) && (["eunwoo", "mama", "appa"] as const).every((p) => reviewKindOpenFor("english", p, "en-word")) &&
+      /reviewKindOpenFor\(/.test(recSrc) && /parseReviewItemKey\(/.test(recSrc) && /이 사람의 복습 항목이 아니에요/.test(recSrc),
+    "",
+  );
+  // §29-9 11 — 지워진 단어장의 영어 복습 항목은 "차례 온 것 전부"(reviewFullDays) 계산에서 뺀다(기록은 남김). 출처 집합이 없으면(null) 예전 그대로
+  {
+    const prev = "2026-10-04";
+    const day = "2026-10-05"; // 단계 0의 간격(REVIEW_INTERVAL_DAYS[0]) 뒤 = 어제 본 항목이 오늘 차례
+    const h = (on: string) => ({ on, step: 0, judge: "got", hintLevel: 0 });
+    const mk = (k: string, history: ReturnType<typeof h>[]) => ({ id: `english-${k}`, area: "english", itemKey: `en-word:${k}`, step: 0, dueOn: day, lastReviewedOn: history[history.length - 1].on, lastJudge: "got", history, createdAt: `${prev}T00:00:00.000Z`, updatedAt: `${day}T00:00:00.000Z` }) as never;
+    const live = ["cat", "dog"].map((w) => mk(w, [h(prev), h(day)])); // 어제 보고 오늘 차례 온 것을 오늘 다 풀었다
+    const ghost = mk("ghost", [h(prev)]); // 지워진 단어장 단어 — 오늘 차례인데 큐에 다시 나오지 않아 풀 수 없다
+    const liveKeys = new Set(["en-word:cat", "en-word:dog"]);
+    const withGhost = reviewFullDays([...live, ghost]);
+    const ignored = reviewFullDays([...live, ghost], liveKeys);
+    // QA F1·Codex 4 반례 — A는 11-29 처음 복습(단계 0) → 12-01 차례, 12-01에 A + 새 B 복습(n=2). 그 뒤 A의 단어장을 지움 → 그날은 여전히 한 판
+    {
+      const A1 = { id: "english-a", area: "english", itemKey: "en-word:apple", step: 0, dueOn: "2026-12-01", lastReviewedOn: "2026-12-01", lastJudge: "got", history: [{ on: "2026-11-29", step: 0, judge: "got", hintLevel: 0 }, { on: "2026-12-01", step: 1, judge: "got", hintLevel: 0 }], createdAt: "2026-11-29T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z" } as never;
+      const B1 = { id: "english-b", area: "english", itemKey: "en-word:bear", step: 0, dueOn: "2026-12-02", lastReviewedOn: "2026-12-01", lastJudge: "got", history: [{ on: "2026-12-01", step: 0, judge: "got", hintLevel: 0 }], createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z" } as never;
+      const before = reviewFullDays([A1, B1]).has("2026-12-01");
+      const afterDelete = reviewFullDays([A1, B1], new Set(["en-word:bear"])).has("2026-12-01");
+      add(A, "지워진 단어장 반례(F1) — 그날 복습한 고아 항목은 계속 센다: 차례 1 + 새 1 복습 뒤 단어장 삭제 → 그날 여전히 한 판", before && afterDelete, `삭제 전=${before} 삭제 뒤=${afterDelete}`);
+      // 단조성 — 출처 집합을 주면 판정 날짜 ⊇ 주지 않은 판정 날짜(무작위 400회, 시드 고정)
+      let seed = 20261204;
+      const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+      const days = ["2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30", "2026-12-01"];
+      let badMono = "";
+      for (let t = 0; t < 400 && badMono === ""; t++) {
+        const n = 1 + Math.floor(rnd() * 8);
+        const sched = Array.from({ length: n }, (_, i) => {
+          const hist = days.filter(() => rnd() < 0.35).map((on) => ({ on, step: Math.floor(rnd() * 3), judge: "got", hintLevel: 0 }));
+          if (hist.length === 0) hist.push({ on: days[Math.floor(rnd() * days.length)], step: 0, judge: "got", hintLevel: 0 });
+          return { id: `english-r${i}`, area: "english", itemKey: `en-word:r${i}`, step: 0, dueOn: days[0], lastReviewedOn: hist[hist.length - 1].on, lastJudge: "got", history: hist, createdAt: `${days[0]}T00:00:00.000Z`, updatedAt: `${days[0]}T00:00:00.000Z` } as never;
+        });
+        const live = new Set(Array.from({ length: n }, (_, i) => `en-word:r${i}`).filter(() => rnd() < 0.5));
+        const all = reviewFullDays(sched);
+        const withLive = reviewFullDays(sched, live);
+        for (const d of all) if (!withLive.has(d)) badMono = `시도 ${t}: ${d}`;
+      }
+      add(A, "지워진 단어장 단조성 — 출처 집합을 주면 판정 날짜가 넓어지기만 한다(무작위 400회)", badMono === "", badMono);
+    }
+    add(A, "지워진 단어장 항목 — 출처 집합을 주면 차례 셈에서 빠져 그날이 한 판 · 주지 않으면(null) 예전 판정 그대로", REVIEW_INTERVAL_DAYS[0] === 1 && !withGhost.has(day) && !reviewFullDays([...live, ghost], null).has(day) && ignored.has(day) && reviewFullDays(live).has(day), `기존=${withGhost.has(day)} 제외=${ignored.has(day)} 출처만=${reviewFullDays(live).has(day)}`);
+  }
   const srv2 = src("../lib/review-server.ts");
   const rr = src("../app/api/review/[area]/route.ts") + src("../app/api/review/record/route.ts");
   add(A, "큐·기록 — loadReviewQueue가 그 사람 일정만 · 라우트 둘이 ?person=을 읽고 응답 모양은 그대로(person 빼고)", /reviewPersonOf\(/.test(srv2) && (rr.match(/parseReviewPerson\(/g) ?? []).length >= 2, "");

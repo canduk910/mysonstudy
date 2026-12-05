@@ -680,11 +680,15 @@ const TODAY = "2026-09-21";
 
   // ⑩ 네 목록 배선(정적) — 세션을 한 번 읽어 묶는다(대상마다 쿼리 금지) · 칩을 렌더한다 · 토익 표현집은 표현 시험 모드만
   const src = (rel: string) => readFileSync(new URL(rel, import.meta.url), "utf-8");
-  const enPage = src("../app/english/vocab/page.tsx");
+  // 사람별 기록 P2(SPEC §29-9 5): 영어 단어장 목록 몸통은 english-pages.tsx의 VocabLibraryBody — 그 함수 구간을 본다(그 사람 세션 = quizzesOf, bookId 없이 = 전체 한 번)
+  const enPagesSrc = src("../components/area-pages/english-pages.tsx");
+  const enLibAt = enPagesSrc.indexOf("export async function VocabLibraryBody");
+  const enPage = enLibAt < 0 ? "" : enPagesSrc.slice(enLibAt, enPagesSrc.indexOf("\nexport ", enLibAt + 1));
+  const enQuizzesOf = /export async function quizzesOf\([\s\S]*?bookId === undefined \? await store\.listAllVocabQuizzes\(\) : await store\.listVocabQuizzes\(bookId\)[\s\S]*?recordsOfPerson\(all, "eunwoo-english", person\)/.test(enPagesSrc);
   const jaPage = src("../app/japanese/vocab/page.tsx");
   const tsPage = src("../app/toeic/sets/page.tsx");
   const tgPage = src("../app/toeic/guides/page.tsx");
-  const wiredEn = /listAllVocabQuizzes\(\)/.test(enPage) && /testStatusByTarget\(quizzes, \(q\) => q\.bookId, todayKst\)/.test(enPage) && !/listVocabQuizzes\(/.test(enPage);
+  const wiredEn = enQuizzesOf && /quizzesOf\(store, view\.person\)\]/.test(enPage) && /<VocabLibraryBody view=\{ownerView\("eunwoo-english"\)\} \/>/.test(src("../app/english/vocab/page.tsx")) && /testStatusByTarget\(quizzes, \(q\) => q\.bookId, todayKst\)/.test(enPage) && !/listVocabQuizzes\(/.test(enPage);
   const wiredJa = /listAllJaQuizzes\(\)/.test(jaPage) && /testStatusByTarget\(quizzes, \(q\) => q\.bookId, todayKst\)/.test(jaPage) && !/listJaQuizzes\(/.test(jaPage) && !/JaKanjiQuizzes/.test(jaPage);
   const wiredTs = /listAllToeicQuizzes\(\)/.test(tsPage) && /testStatusByTarget\(quizzes\.filter\(isToeicQuizModeSession\), \(q\) => q\.setId, todayKst\)/.test(tsPage) && !/listToeicQuizzes\(/.test(tsPage);
   const wiredTg = /templateSessionsForPart\(bankSessions, partKeys\)/.test(tgPage) && /<TestStatusChip badge=\{c\.test\} \/>/.test(tgPage) && (tgPage.match(/listToeicQuizzes\(/g) ?? []).length === 1;
@@ -928,7 +932,8 @@ const TODAY = "2026-09-21";
   add(B, "가족: 오늘 엄마 아직 → 가족 오늘 아직(어제까지 10-09~11 = 3)", !fam4.info.doneToday && fam4.info.current === 3, JSON.stringify(fam4.info));
   const route = readFileSync(new URL("../lib/streak-server.ts", import.meta.url), "utf-8");
   // 은우 복습 한 판은 은우 트랙에만 — 라우트에 한 번만 나오고 어학 트랙(langT) 정의보다 앞에 있어야 한다
-  const enReview = 'addReview(eunwooTally, "복습", reviewsOf("english"))'; // §17-12: 한 판·종류별을 같이 모은다(addReview 안이 reviewFullDays)
+  // §17-12: 한 판·종류별을 같이 모은다(addReview 안이 reviewFullDays). §29-9 11: 지워진 단어장의 영어 복습 항목은 차례 셈에서 뺀다(liveKeysOf)
+  const enReview = 'addReview(eunwooTally, "복습", reviewsOf("english"), liveKeysOf("english"))';
   const enReviewAt = route.indexOf(enReview);
   const onceBefore = (needle: string, limit: number) => {
     const at = route.indexOf(needle);
@@ -942,13 +947,14 @@ const TODAY = "2026-09-21";
     /vocab\.filter\(isFullQuiz\)/.test(route) &&
     /talks\.filter\(isFullTalk\)/.test(route) &&
     /toeicAttempts\.filter\(isFullAttempt\)/.test(route) &&
-    /const full = reviewFullDays\(schedules\);\s*tally\.add\(label, \(m\) => addDays\(m, full\)/.test(route) &&
+    /const full = reviewFullDays\(schedules, liveKeys\);\s*tally\.add\(label, \(m\) => addDays\(m, full\)/.test(route) &&
     route.split(enReview).length - 1 === 1 &&
     enReviewAt >= 0 &&
     enReviewAt < route.indexOf("const langT") &&
     // 은우 한 판 출처도 은우 트랙에만 — 한 번만, langT 앞. 토익 응시는 어학 트랙(langT 뒤)
-    onceBefore("vocab.filter(isFullQuiz)", route.indexOf("const langT")) &&
-    onceBefore("talks.filter(isFullTalk)", route.indexOf("const langT")) &&
+    // (P2 §29-9 6: 다른 사람 몫은 addExtras의 `x.vocab`·`x.talks` — 은우 몫 needle과 겹치지 않게 `addRuns(m, vocab…)`으로 본다)
+    onceBefore("addRuns(m, vocab.filter(isFullQuiz)", route.indexOf("const langT")) &&
+    onceBefore("addRuns(m, talks.filter(isFullTalk)", route.indexOf("const langT")) &&
     route.indexOf("toeicAttempts.filter(isFullAttempt)") > route.indexOf("const langT") &&
     // 토익 기록 하나가 이상해도 라우트가 500이 되지 않게(토익 한 판만 뺀다)
     route.includes("v2 토익 판정 실패");
@@ -1323,10 +1329,19 @@ const TODAY = "2026-09-21";
     "/mom/review",
     "/mom/test/3",
     "/mom/test/107",
+    // 사람 경로(SPEC §29-8 5·§29-9 9·13 — Codex 리뷰 common-person_1 11): 접두를 떼고 같은 판정 — P1 생활영어·복습 + P2 은우 영어
+    "/mama/mom/test/3",
+    "/appa/mom/review",
+    "/eunwoo/japanese/review",
+    "/mama/japanese/review",
+    "/mama/english/vocab/v1/quiz",
+    "/appa/english/vocab/v1/quiz?mode=wrong",
+    "/eunwoo/english/vocab/v1/speak",
+    "/appa/english/review",
   ];
   const badExam = exams.filter((p) => !isExamScreenPath(p) || !isExamScreen({ pathname: p, blockCount: 0 }));
   add(B, "시험·응시·복습 경로는 숨김(쿼리·끝 슬래시 무관, 엄마 주간 테스트 포함)", badExam.length === 0, badExam.length === 0 ? `${exams.length}건` : badExam.join(", "));
-  const normals = ["/", "/eunwoo", "/appa", "/mama", "/family", "/english", "/english/vocab/v1", "/english/talk", "/japanese", "/japanese/vocab/v1", "/japanese/speaking", "/japanese/speaking/m1", "/japanese/speaking/attempts/a1", "/toeic", "/toeic/sets/s1", "/toeic/mocks/m1", "/toeic/guides/q5_7/frame-drill/fd-1", "/mom", "/mom/lesson/l1", "/workout", "/math", "/mom/test", "/mom/test/3/x", null, undefined];
+  const normals = ["/", "/eunwoo", "/appa", "/mama", "/family", "/english", "/english/vocab/v1", "/english/talk", "/japanese", "/japanese/vocab/v1", "/japanese/speaking", "/japanese/speaking/m1", "/japanese/speaking/attempts/a1", "/toeic", "/toeic/sets/s1", "/toeic/mocks/m1", "/toeic/guides/q5_7/frame-drill/fd-1", "/mom", "/mom/lesson/l1", "/workout", "/math", "/mom/test", "/mom/test/3/x", "/mama/english", "/appa/english/vocab/v1", "/mama/english/vocab/v1/wrong", "/eunwoo/english/talk", "/appa/english/talk/t1", "/mama/mom/lesson/l1", "/appa/workout", "/mama/japanese/daily/3", "/mamax/mom/test/3", null, undefined];
   const badNormal = normals.filter((p) => isExamScreen({ pathname: p, blockCount: 0 }));
   add(B, "보통 화면(허브·목록·상세·엄마 오늘의 레슨·운동)은 보인다", badNormal.length === 0, badNormal.length === 0 ? `${normals.length}건` : badNormal.map(String).join(", "));
   add(B, "블록이 걸리면(경로로 못 가르는 통화 오버레이 등) 보통 경로도 숨김", isExamScreen({ pathname: "/english/talk", blockCount: 1 }) && !isExamScreen({ pathname: "/english/talk", blockCount: 0 }), "");
@@ -1954,6 +1969,8 @@ let recentAssembly: () => Promise<void> = async () => {
       listJaDailySessions: async () => [{ n: 1, replay: false, startedAt: iso("2026-11-28"), finishedAt: iso("2026-11-28", 4), steps: { kaiwa: "done", vocab: "skip", exam: "skip", review: "skip" } }],
       // 🗽 영어회화(SPEC §28-4) — 기본은 기록 없음(기존 판정이 바이트 그대로인지 본다). 통합 항목은 파일 끝 "영어회화 통합"
       listEnTalkSessions: async () => [],
+      // 📗 영어 복습 출처(SPEC §29-9 11) — 단어장 목록. 못 읽으면 영어 복습이 들어가는 세 사람 known false(QA P3 · Codex 5)
+      listVocabBooks: async () => [],
       getVocabBook: async () => null, getJaVocabBook: async () => null, getToeicSet: async () => null, getToeicMock: async () => null, getJaSpeakingMock: async () => null,
     };
     const run = (over: typeof baseStore = {}) => computeStreakResponse({ ...baseStore, ...over } as unknown as Parameters<typeof computeStreakResponse>[0], today);
@@ -2015,6 +2032,7 @@ let recentAssembly: () => Promise<void> = async () => {
         listWorkoutCycles: ["appa"], listAllToeicQuizzes: ["appa"], listAllToeicAttempts: ["appa"], listToeicFrameDrillSessions: ["appa"], listAllJaSpeakingAttempts: ["appa"], listJaDailySessions: ["appa"],
         listAllTalkSessions: ["eunwoo"], listReviewSchedules: ["eunwoo", "appa", "mom"], hasMomContent: ["mom"], listMomLessons: ["mom"], listMomTests: ["mom"],
         listEnTalkSessions: ["eunwoo", "appa", "mom"],
+        listVocabBooks: ["eunwoo", "appa", "mom"],
       };
       const whole = ["listAllVocabQuizzes", "listAllJaQuizzes", "listJaKanjiQuizzes"]; // 이 셋은 예전부터 라우트 전체 실패
       const momNull = ["hasMomContent", "listMomLessons", "listMomTests"];
@@ -2028,8 +2046,10 @@ let recentAssembly: () => Promise<void> = async () => {
         listJaDailySessions: ["appa", "eunwoo", "mom"],
         listMomLessons: ["mom", "eunwoo", "appa"],
         listMomTests: ["mom", "eunwoo", "appa"],
+        // P2(§29-9 6): 자유대화도 사람별 — 엄마·아빠의 대화가 각자 트랙에 들어가므로 못 읽으면 셋 다 known:false
+        listAllTalkSessions: ["eunwoo", "appa", "mom"],
       };
-      add(B, "known: 읽는 컬렉션은 15종(영어회화 포함) — 실패 때 영향받는 사람 표와 같다", R14.length === 15 && [...whole, ...Object.keys(hit)].sort().join() === [...R14].sort().join(), R14.join());
+      add(B, "known: 읽는 컬렉션은 16종(영어회화·단어장 포함) — 실패 때 영향받는 사람 표와 같다", R14.length === 16 && [...whole, ...Object.keys(hit)].sort().join() === [...R14].sort().join(), R14.join());
 
       const scenes: Record<string, (c: string, w: Who) => Record<string, unknown[]>> = {
         // 어제는 c 한 판으로 실제 🔥
@@ -2103,7 +2123,7 @@ let recentAssembly: () => Promise<void> = async () => {
           else if (row === null || row.known || row.note !== null) bad14 += ` ${c}/${w}:말함`;
         }
       }
-      add(B, "known: 15종을 하나씩 실패 — 영향받는 사람만 한 줄 없음·known false, 다른 사람은 그대로(만회 대기 문구 유지)", bad14 === "", bad14);
+      add(B, "known: 16종을 하나씩 실패 — 영향받는 사람만 한 줄 없음·known false, 다른 사람은 그대로(만회 대기 문구 유지)", bad14 === "", bad14);
 
       // 계산 실패도 같은 known — 어학 판정이 던짐 · 토익 라벨 읽기가 던져 토익 날짜가 빠짐
       const broken = (await runS({ ...pend, listAllJaSpeakingAttempts: [{ startedAt: iso(d2), finishedAt: iso(d2, 4), questions: null, answers: [] }] }, null)).recent?.rows.appa;
@@ -2221,6 +2241,9 @@ let recentAssembly: () => Promise<void> = async () => {
         listJaDailySessions: async () => stamp("listJaDailySessions", "appa"),
         listMomLessons: async () => stamp("listMomLessons", "mama"),
         listMomTests: async () => stamp("listMomTests", "mama"),
+        // P2(§29-9 1): 은우 영어 — 단어장 시험·자유대화에 주인(은우)을 적어도 그대로
+        listAllVocabQuizzes: async () => stamp("listAllVocabQuizzes", "eunwoo"),
+        listAllTalkSessions: async () => stamp("listAllTalkSessions", "eunwoo"),
         listReviewSchedules: async () => (await listOf("listReviewSchedules")).map((r) => ({ ...r, person: r.area === "english" ? "eunwoo" : r.area === "mom" ? "mama" : "appa" })),
       });
       const mk = (m: Asm["market"]) => JSON.stringify({ d: Object.fromEntries(Object.entries(m.days).map(([k, v]) => [k, [v.person, [...(v.days ?? [])], Object.fromEntries(Object.entries(v.byPerson ?? {}).map(([p, x]) => [p, x ? [...x] : null]))]])), s: [...(m.workoutSkipDays ?? [])] });
@@ -2264,9 +2287,36 @@ let recentAssembly: () => Promise<void> = async () => {
         has(m.days["ja-daily"].byPerson?.mama, "2026-11-29") && !has(m.days["ja-daily"].days, "2026-11-29") && has(m.days["ja-daily"].byPerson?.eunwoo, "2026-11-27") &&
           has(m.days["mom-english"].byPerson?.appa, "2026-11-26") && !has(m.days["mom-english"].days, "2026-11-26") && has(m.days["mom-english"].byPerson?.eunwoo, "2026-11-29") &&
           has(m.days.workout.byPerson?.mama, "2026-11-29") && !has(m.days.workout.days, "2026-11-29") && has(m.days.workout.byPerson?.eunwoo, "2026-11-26") && !has(m.days.workout.byPerson?.eunwoo, "2026-11-28") && has(m.workoutSkipByPerson?.eunwoo, "2026-11-28") &&
-          m.days["eunwoo-english"].byPerson === undefined,
+          // P2(§29-9 7): 은우 영어도 사람별 원천 — 이 장면엔 엄마·아빠의 영어 기록이 없으니 빈 집합
+          m.days["eunwoo-english"].byPerson?.mama?.size === 0 && m.days["eunwoo-english"].byPerson?.appa?.size === 0,
         "",
       );
+      // P2(SPEC §29-9 6·7) — 엄마의 단어장 시험·아빠의 자유대화(그 사람 발화 ≥ 3)·엄마의 영어 복습은 그 사람 트랙에, 은우 판정·은우 마켓 원천은 그대로
+      {
+        const fullQuiz = (d: string, person: string) => ({ id: `vq-${person}-${d}`, bookId: "b1", mode: "def-to-word", startedAt: iso(d), finishedAt: iso(d, 4), items: [{ word: "cat", correct: true, answered: true }], person });
+        const talk = (d: string, person: string, turns: number) => ({ id: `ts-${person}-${d}-${turns}`, startedAt: iso(d), childTurnCount: turns, topicKo: "x", person });
+        const enRev = (d: string, person: string) => (rev("english", d, 5) as Record<string, unknown>[]).map((r, i) => ({ ...r, id: `er-${person}-${d}-${i}`, person }));
+        const p2 = await asmOf({
+          listAllVocabQuizzes: async () => [...(await listOf("listAllVocabQuizzes")), fullQuiz("2026-11-29", "mama")],
+          listAllTalkSessions: async () => [...(await listOf("listAllTalkSessions")), talk("2026-11-28", "appa", 3), talk("2026-11-27", "appa", 2)],
+          listReviewSchedules: async () => [...(await listOf("listReviewSchedules")), ...enRev("2026-11-26", "mama")],
+        });
+        const eunwooSame = JSON.stringify(rowOf(p2, "eunwoo")) === JSON.stringify(rowOf(base0, "eunwoo")) && JSON.stringify(p2.body.eunwoo) === JSON.stringify(base0.body.eunwoo);
+        add(B, "사람별 P2: 엄마·아빠의 영어 기록은 은우 트랙·은우 본문에 섞이지 않는다(은우 기존 판정 불변)", eunwooSame, "");
+        add(
+          B,
+          "사람별 P2: 엄마 단어장 시험 → 엄마 트랙 '단어장 시험' · 아빠 자유대화(발화 3) → 📚 어학 '자유대화'(발화 2는 한 판 아님) · 엄마 영어 복습 → '영어 복습'",
+          labelsOn(p2, "mom", "2026-11-29").includes("단어장 시험:1") && labelsOn(p2, "appa", "2026-11-28").includes("자유대화:1") && !labelsOn(p2, "appa", "2026-11-27").some((l) => l.startsWith("자유대화")) && labelsOn(p2, "mom", "2026-11-26").some((l) => l.startsWith("영어 복습")),
+          `m29=${labelsOn(p2, "mom", "2026-11-29").join()} a28=${labelsOn(p2, "appa", "2026-11-28").join()} a27=${labelsOn(p2, "appa", "2026-11-27").join()} m26=${labelsOn(p2, "mom", "2026-11-26").join()}`,
+        );
+        const em = p2.market.days["eunwoo-english"];
+        add(
+          B,
+          "사람별 P2 마켓: eunwoo-english 원천이 사람마다 — 엄마(시험·복습)·아빠(발화 3 대화만) · 주인 원천엔 다른 사람 날 없음",
+          has(em.byPerson?.mama, "2026-11-29") && has(em.byPerson?.mama, "2026-11-26") && has(em.byPerson?.appa, "2026-11-28") && !has(em.byPerson?.appa, "2026-11-27") && JSON.stringify([...(em.days ?? [])]) === JSON.stringify([...(base0.market.days["eunwoo-english"].days ?? [])]),
+          `mama=${[...(em.byPerson?.mama ?? [])].join()} appa=${[...(em.byPerson?.appa ?? [])].join()}`,
+        );
+      }
       const MS = req("../lib/market-server.ts") as typeof import("../lib/market-server");
       const subOf = (person: string, courseId: string) => ({ id: `s-${person}-${courseId}`, person, courseId, planDays: 30, startDay: "2026-11-25", status: "active", createdAt: "2026-11-25T00:00:00.000Z", stoppedAt: null, completedOn: null, doneDays: null }) as never;
       const mamaJa = MS.marketDaysFor(subOf("mama", "ja-daily"), m);

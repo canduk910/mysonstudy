@@ -51,6 +51,9 @@ import { planTalkSaveBody, talkSessionHref, type TalkSaveResponse, type TalkTopi
 import type { TalkCallController, TalkSnapshot } from "@/lib/talk-realtime";
 import { isVisibleTalkLine, toTalkTurns, type TalkLine } from "@/lib/talk-transcript";
 import { useToeicWakeLock } from "@/components/use-toeic-wake-lock";
+import { PERSON_LABEL_KO } from "@/lib/person-area";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, type PersonView } from "@/lib/person-scope";
 import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import s from "./talk.module.css";
 
@@ -63,15 +66,15 @@ type SaveState =
 
 const HANGUL_RE = /[가-힣ㄱ-ㅎㅏ-ㅣ]/;
 
-function statusText(snap: TalkSnapshot): { text: string; live: boolean; pulse: boolean } {
+function statusText(snap: TalkSnapshot, who: string): { text: string; live: boolean; pulse: boolean } {
   if (snap.phase === "connecting") return { text: "연결 중…", live: false, pulse: true };
   if (snap.phase === "wrapping") return { text: "마무리하는 중", live: true, pulse: true };
-  if (snap.phase === "finishing") return { text: "은우 말을 받아 적는 중…", live: false, pulse: true };
+  if (snap.phase === "finishing") return { text: `${who} 말을 받아 적는 중…`, live: false, pulse: true };
   if (snap.phase === "ended") return { text: "끝났어요", live: false, pulse: false };
   if (snap.teacherSpeaking) return { text: "선생님이 말하는 중", live: true, pulse: true };
-  if (snap.childSpeaking) return { text: "은우가 말하는 중", live: true, pulse: true };
+  if (snap.childSpeaking) return { text: `${who}가 말하는 중`, live: true, pulse: true };
   if (snap.responding) return { text: "선생님이 생각하는 중…", live: true, pulse: true };
-  return { text: "은우 차례예요", live: true, pulse: false };
+  return { text: `${who} 차례예요`, live: true, pulse: false };
 }
 
 function clock(ms: number): string {
@@ -105,7 +108,7 @@ function readDebugFlag(): boolean {
   }
 }
 
-function Bubble({ line, debug }: { line: TalkLine; debug: boolean }) {
+function Bubble({ line, debug, who }: { line: TalkLine; debug: boolean; who: string }) {
   const teacher = line.speaker === "teacher";
   let body: React.ReactNode;
   if (line.status === "listening") body = <p className={`${s.bubbleText} ${s.bubbleMuted}`}>듣는 중…</p>;
@@ -122,7 +125,7 @@ function Bubble({ line, debug }: { line: TalkLine; debug: boolean }) {
     <li className={`${s.row} ${teacher ? "" : s.rowChild}`}>
       <div className={`${s.bubble} ${teacher ? s.bubbleTeacher : s.bubbleChild} ${line.filtered ? s.bubbleFaded : ""}`}>
         <span className={s.speaker}>
-          {teacher ? "Sunny 선생님" : "은우"}
+          {teacher ? "Sunny 선생님" : who}
           {debug && teacher && line.origin && (
             <span className={s.originChip} title="이 말을 낳은 응답의 출처(디버그)">
               {line.origin}
@@ -137,7 +140,8 @@ function Bubble({ line, debug }: { line: TalkLine; debug: boolean }) {
   );
 }
 
-export default function TalkCallOverlay({ controller, onClose }: { controller: TalkCallController; onClose: () => void }) {
+/** view — 지금 화면의 사람 경로(저장 뒤 "대화 보기" 링크가 경로를 유지한다). 저장의 사람은 controller.person(시작 때 고정) */
+export default function TalkCallOverlay({ controller, onClose, view }: { controller: TalkCallController; onClose: () => void; view?: PersonView }) {
   usePhraseHelperBlock(); // 시험·응답 중에는 표현 도우미를 띄우지 않는다(SPEC §22-3)
   const snap = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const [now, setNow] = useState(() => Date.now());
@@ -191,7 +195,8 @@ export default function TalkCallOverlay({ controller, onClose }: { controller: T
       }
       const plan = planTalkSaveBody(payload, { unloading: opts.unloading === true });
       const post = (keepalive: boolean) =>
-        fetch("/api/english/talk", {
+        // 사람은 시작 때 고정된 controller.person — 정상 끝·숨김·pagehide·keepalive 거부 뒤 재시도·뒤로가기 정리 모두 같은 사람(§29-9 9)
+        personFetch(controller.person, "/api/english/talk", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: plan.body,
@@ -316,7 +321,9 @@ export default function TalkCallOverlay({ controller, onClose }: { controller: T
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [save.phase, runSave]);
 
-  const st = statusText(snap);
+  // 이 통화의 사람(§29-9 4 — 시작 때 고정) — 말풍선·상태 문구의 이름
+  const who = PERSON_LABEL_KO[controller.person].name;
+  const st = statusText(snap, who);
   const remaining = snap.capAtMs !== null ? snap.capAtMs - now : null;
   const vocabMode = snap.todayWords.length > 0;
   const practicedSet = new Set(snap.practiced);
@@ -481,7 +488,7 @@ export default function TalkCallOverlay({ controller, onClose }: { controller: T
           ) : (
             <ul className={s.bubbles}>
               {visibleLines.map((line) => (
-                <Bubble key={line.itemId} line={line} debug={debug} />
+                <Bubble key={line.itemId} line={line} debug={debug} who={who} />
               ))}
             </ul>
           )}
@@ -520,7 +527,7 @@ export default function TalkCallOverlay({ controller, onClose }: { controller: T
             </section>
           )}
 
-          {process.env.NODE_ENV !== "production" && snap.fake && !ended && <FakePanel />}
+          {process.env.NODE_ENV !== "production" && snap.fake && !ended && <FakePanel who={who} />}
 
           {!ended ? (
             <div className={s.controls}>
@@ -545,7 +552,7 @@ export default function TalkCallOverlay({ controller, onClose }: { controller: T
               </button>
             </div>
           ) : (
-            <ResultPanel snap={snap} save={save} debug={debug} onRetry={() => void runSave()} onClose={onClose} />
+            <ResultPanel snap={snap} save={save} debug={debug} onRetry={() => void runSave()} onClose={onClose} who={who} view={view} />
           )}
         </div>
       </div>
@@ -564,12 +571,16 @@ function ResultPanel({
   debug,
   onRetry,
   onClose,
+  who,
+  view,
 }: {
   snap: TalkSnapshot;
   save: SaveState;
   debug: boolean;
   onRetry: () => void;
   onClose: () => void;
+  who: string;
+  view?: PersonView;
 }) {
   const reasonNote =
     snap.endReason === "hidden"
@@ -606,7 +617,7 @@ function ResultPanel({
       ) : save.phase === "skipped" ? (
         <>
           <p className={s.resultTitle}>다음엔 한마디 해 볼까요?</p>
-          <p className="t-lead">은우가 말한 게 없어서 이번 대화는 저장하지 않았어요.</p>
+          <p className="t-lead">{who}가 말한 게 없어서 이번 대화는 저장하지 않았어요.</p>
         </>
       ) : (
         <>
@@ -617,7 +628,7 @@ function ResultPanel({
       {reasonNote && !snap.errorKo && <p className="t-caption">{reasonNote}</p>}
       <div className={s.resultRow}>
         {save.phase === "saved" && (
-          <Link href={`${talkSessionHref(save.id)}${debug ? "?debug=1" : ""}`} className="u-btn u-btn-primary flex-1" onClick={onClose}>
+          <Link href={`${areaHref(view, talkSessionHref(save.id))}${debug ? "?debug=1" : ""}`} className="u-btn u-btn-primary flex-1" onClick={onClose}>
             대화 보기 →
           </Link>
         )}
@@ -657,8 +668,8 @@ function ResultPanel({
 }
 
 /** 개발 빌드 전용 — 가짜 전송 조종 버튼(production에서는 이 컴포넌트를 부르는 분기가 컴파일 때 접힌다) */
-function FakePanel() {
-  // 서버가 듣는 은우 발화(선생님 재생 중에는 마이크가 꺼져 서버가 못 듣는다 — 끼어들기는 실제 마이크 소리로 기기가 판정한다, §12-1)
+function FakePanel({ who }: { who: string }) {
+  // 서버가 듣는 그 사람 발화(문구는 통화의 사람 이름 — QA P3-7)(선생님 재생 중에는 마이크가 꺼져 서버가 못 듣는다 — 끼어들기는 실제 마이크 소리로 기기가 판정한다, §12-1)
   const say = (text: string, opts?: { late?: boolean; fail?: boolean }) => window.__talkFake?.childSays(text, opts);
   const [cardsMode, setCardsMode] = useState(() => window.__talkFake?.state().cardsMode ?? "route");
   const pickCards = (mode: "route" | "local" | "slow" | "fail") => {
@@ -669,10 +680,10 @@ function FakePanel() {
     <div className={s.fakePanel} aria-label="개발용 가짜 전송">
       <span>가짜:</span>
       <button type="button" onClick={() => say("I like dogs.")}>
-        은우: I like dogs.
+        {who}: I like dogs.
       </button>
       <button type="button" onClick={() => say("It is white.", { late: true })}>
-        은우(늦은 전사)
+        {who}(늦은 전사)
       </button>
       <button type="button" onClick={() => say("")}>
         잡음

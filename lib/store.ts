@@ -79,7 +79,7 @@ import type {
   WorkoutRm,
 } from "./workout";
 import { decideInjury, decideLog, decideStart, decideUndo, isWorkoutCycleOf, normalizeWorkoutCycle } from "./workout";
-import { AREA_OWNER, type Person } from "./person-scope";
+import { AREA_OWNER, personFieldOf, personOfRecord, type Person } from "./person-scope";
 // 아빠의 영어(토익스피킹, docs/harness/toeic.md §7) — 하위 타입의 단일 정의처는 lib/ai/toeic/schemas(**타입만** import).
 // 정규화는 두 백엔드 공유 단일 정의처(lib/toeic-normalize.ts), 포인트 병합은 순수 함수(lib/ai/toeic/points.ts)를 부른다
 // — 둘 다 openai를 끌고 오지 않는다(zod만). 시험 모드 유니온은 클라이언트 안전 순수 모듈 lib/toeic-quiz.ts가 정의처다.
@@ -486,6 +486,11 @@ export interface VocabBookRecord {
 /** 단어장 삭제 결과 — `{ ok }` 하나면 충분하다(연쇄로 지운 퀴즈 수는 안내에 쓰지 않는다) */
 export interface DeleteVocabBookResult {
   ok: boolean;
+  /**
+   * 지우지 않았다 — 영역 주인이 아닌 가족의 그 단어장 시험 기록이 있다(SPEC §29-9 10 · 409 `shared_history`). `guardOwner`를 넘긴
+   * 호출에서만 생긴다(판정과 삭제가 같은 원자 단위 — 파일 mutate 안·Firestore는 시험 쿼리 직후 같은 함수 안).
+   */
+  sharedHistory?: true;
 }
 
 /**
@@ -692,6 +697,11 @@ export interface VocabQuizRecord {
   finishedAt: string | null;
   /** 세션의 문항별 결과 (셔플된 문제 순서 그대로) */
   items: VocabQuizItem[];
+  /**
+   * 누가 본 시험인가(SPEC §29-9 1) — **없으면 영역 주인(은우)**(`personOfRecord(…, "eunwoo-english")`). 주인 아닌 사람의 시험만이 아니라
+   * 새 쓰기는 늘 찍는다. 모르는 값은 정규화가 그대로 남겨 누구 것도 아님으로 읽힌다(personFieldKeep).
+   */
+  person?: Person;
 }
 
 // ---------------------------------------------------------------------------
@@ -861,6 +871,17 @@ export type FinishToeicRetakeResult = { outcome: "finished" | "already_closed" |
  * 채점 저장 경합(§15-6) — 채점 라우트가 읽을 때의 답 세대와 저장 때의 세대가 다르다(그 사이 다시 풀기가 합쳐졌다). 스토어는 쓰지 않고 던지고,
  * 라우트는 409 answer_changed로 바꾼다.
  */
+/**
+ * 시험 저장 경합(SPEC §29-9 10 · Codex 리뷰 p2_1 3) — 저장 원자 단위 안에서 단어장이 이미 없다(라우트의 존재 확인과 저장 사이에 지워졌다).
+ * 스토어는 쓰지 않고 던지고, 라우트는 404 vocabbook_not_found로 바꾼다 — 고아 시험이 남지 않고, 삭제의 "다른 가족 기록 → 409" 판정도 우회되지 않는다.
+ */
+export class VocabBookGoneError extends Error {
+  constructor(readonly bookId: string) {
+    super(`단어장 ${bookId}이(가) 이미 지워졌어요`);
+    this.name = "VocabBookGoneError";
+  }
+}
+
 export class ToeicAnswerChangedError extends Error {
   constructor(readonly q: number) {
     super(`Q${q} 답이 다시 풀기로 바뀌었어요`);
@@ -993,6 +1014,8 @@ export interface TalkSessionRecord {
   createdAt: string;
   /** 목록 수동 정렬 — 미정렬 null(맨 위), 생성부는 null로 시작 */
   sortIndex: number | null;
+  /** 누가 한 대화인가(SPEC §29-9 1·4) — **없으면 영역 주인(은우)**. 정규화(lib/talk-normalize)가 지킨다(personFieldKeep) */
+  person?: Person;
 }
 
 /**
@@ -1272,7 +1295,11 @@ export interface StudyStore {
    * 단어장 1개를 지운다 — 그 단어장의 **시험 세션(V4)까지 연쇄 삭제**한다(deleteBook과 같은 규약).
    * 지웠으면 `{ ok: true }`, 없는 id였으면 `{ ok: false }`. 존재 확인·404는 라우트의 몫.
    */
-  deleteVocabBook(id: string): Promise<DeleteVocabBookResult>;
+  /**
+   * 단어장 + 그 시험 세션 연쇄 삭제. `opts.guardOwner`(영역 주인)를 넘기면 **주인이 아닌 사람의 그 단어장 시험 기록이 있을 때 지우지 않고**
+   * `{ ok:false, sharedHistory:true }`(SPEC §29-9 10 — 공용 단어장을 지우면 다른 가족의 시험 기록까지 사라진다).
+   */
+  deleteVocabBook(id: string, opts?: { guardOwner?: Person }): Promise<DeleteVocabBookResult>;
 
   // ---- vocabQuizzes — 시험 세션 (V4, 계획 §V4) ----
   // 전사본을 건드리지 않는 별도 컬렉션. append(add)와 조회(list)만 있다 — 수정·삭제 API가 없다.
@@ -2598,10 +2625,15 @@ class JsonFileStore implements BookCardStore {
     });
   }
 
-  async deleteVocabBook(id: string): Promise<DeleteVocabBookResult> {
+  async deleteVocabBook(id: string, opts: { guardOwner?: Person } = {}): Promise<DeleteVocabBookResult> {
     // 단어장과 그 시험 세션(V4)을 한 mutate 안에서 함께 지운다 — deleteBook이 카드·읽음 기록을
     // 함께 지우는 것과 같은 규약. 단어장만 지워지고 유령 퀴즈가 남는 중간 상태를 파일에 남기지 않는다.
-    return this.mutate((db) => {
+    // 다른 가족의 시험 기록 판정(§29-9 10)도 같은 mutate 안 — 판정과 삭제 사이에 다른 사람 시험이 끼어들지 않는다.
+    return this.mutate((db): DeleteVocabBookResult => {
+      const owner = opts.guardOwner;
+      if (owner !== undefined && db.vocabBooks.some((v) => v.id === id) && db.vocabQuizzes.some((q) => q.bookId === id && personOfRecord(q, "eunwoo-english") !== owner)) {
+        return { ok: false, sharedHistory: true };
+      }
       const before = db.vocabBooks.length;
       db.vocabBooks = db.vocabBooks.filter((v) => v.id !== id);
       const ok = db.vocabBooks.length < before;
@@ -2613,13 +2645,18 @@ class JsonFileStore implements BookCardStore {
   // ---- vocabQuizzes (V4) ----
 
   async addVocabQuiz(input: NewVocabQuiz): Promise<VocabQuizRecord> {
+    const { person: _person, ...rest } = input;
     const record: VocabQuizRecord = {
-      ...input,
+      ...rest,
       // Firestore 구현과 같은 정규화를 태운다 — 두 백엔드가 같은 것을 저장해야 한다
       items: input.items.map(normalizeVocabQuizItem),
       id: randomUUID(),
+      // 누가 본 시험인가(§29-9 1) — 올바른 값만(undefined 키를 만들지 않는다 — Firestore와 같은 모양)
+      ...personFieldOf(input),
     };
+    // 단어장 존재를 같은 mutate 안에서 다시 본다(삭제와 직렬화 — 없으면 쓰지 않고 던진다 · 라우트 404)
     return this.mutate((db) => {
+      if (!db.vocabBooks.some((v) => v.id === record.bookId)) throw new VocabBookGoneError(record.bookId);
       db.vocabQuizzes.push(record);
       return record;
     });
@@ -3363,7 +3400,8 @@ class JsonFileStore implements BookCardStore {
       const existing = db.talkSessions.find((t) => t.id === saveId);
       if (existing) {
         const current = normalizeTalkSessionRecord(existing);
-        if (current.startedAt === input.startedAt) return { record: current, created: false };
+        // 같은 대화 = 같은 시작 시각 + 같은 사람(§29-9 9 — 다른 사람의 대화를 내 것으로 돌려주지 않는다)
+        if (current.startedAt === input.startedAt && personOfRecord(current, "eunwoo-english") === personOfRecord(input, "eunwoo-english")) return { record: current, created: false };
       }
       // 키 충돌(같은 키에 다른 대화)이나 같은 id의 그림이 남아 있으면 새 id — 남의 문서를 덮지 않는다
       const id = existing || db.talkImages.some((img) => img.id === saveId) ? randomUUID() : saveId;

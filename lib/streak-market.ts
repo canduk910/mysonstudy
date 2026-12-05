@@ -86,11 +86,11 @@ export const STREAK_MARKET_CATALOG: readonly MarketCourse[] = [
   {
     id: "eunwoo-english",
     emoji: "📗",
-    // §29-4: 이름에서 사람을 뺀다. 대상은 P2(은우 영어 사람별 기록)까지 은우만(§29-6 — 화면이 사람을 모르는 상태로 열지 않는다)
+    // §29-4: 이름에서 사람을 뺀다. §29-9 7(P2): 사람별 진도 원천(vocabQuizzes·talkSessions·영어 reviewSchedules의 person)이 생겨 셋 모두에게 연다
     nameKo: "영어 단어장·자유대화",
     descKo: "단어장 시험·자유대화·오늘의 복습 중 한 판.",
     dailyKo: "영어 한 판",
-    persons: ["eunwoo"],
+    persons: ["appa", "mama", "eunwoo"],
     plans: [30, 60, 90, 120, 200],
     defaultPlan: 30,
   },
@@ -106,7 +106,8 @@ export function marketCourseOf(id: string): MarketCourse | null {
 
 /**
  * 코스 화면 — 그 사람의 사람 경로(§29-2·§29-8 5): 영어회화 `/{사람}/en-talk`, 오늘의 일본어 `/{사람}/japanese/daily`,
- * 생활영어 `/{사람}/mom`, 운동 `/{사람}/workout`. 은우 영어는 P2 전까지 기존 영역(`/english`).
+ * 생활영어 `/{사람}/mom`, 운동 `/{사람}/workout`. 은우 영어는 주인(은우)이면 기존 영역(`/english` — 단어장 편집까지 되는 주인 화면),
+ * 다른 사람은 그 사람 경로(`/{사람}/english` — 공부만, SPEC §29-9 5·10).
  */
 export function marketCourseHref(courseId: MarketCourseId, person: Person): string {
   switch (courseId) {
@@ -119,7 +120,7 @@ export function marketCourseHref(courseId: MarketCourseId, person: Person): stri
     case "workout":
       return `${PERSON_HUB_HREF[person]}/workout`;
     case "eunwoo-english":
-      return "/english";
+      return person === "eunwoo" ? "/english" : `${PERSON_HUB_HREF[person]}/english`;
   }
 }
 

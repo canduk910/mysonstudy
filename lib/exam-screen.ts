@@ -22,10 +22,21 @@ export const EXAM_SCREEN_EXTRA_PATHS: readonly { re: RegExp; labelKo: string }[]
   { re: /^\/mom\/test\/[^/]+$/, labelKo: "엄마의 생활영어 주간 테스트(끝낸 뒤 결과 화면 포함)" },
 ];
 
-/** 경로만으로 시험 화면인가(서버 렌더에서도 같은 답 — 첫 화면부터 깜빡임 없이 숨긴다) */
-export function isExamScreenPath(pathname: string | null | undefined): boolean {
-  if (isPhraseHelperExamPath(pathname)) return true;
+/**
+ * 사람 경로 접두(`/{eunwoo|mama|appa}`)를 뗀 영역 경로(SPEC §29-8 5·§29-9 9 · Codex 리뷰 common-person_1 11) — `/mama/mom/test/w1`·
+ * `/mama/english/vocab/x/quiz`·`/appa/japanese/review`가 주인 옛 경로와 같은 시험 판정을 받게. 허브 자체(`/mama`)는 "/"가 된다(시험 아님).
+ * 표현 도우미 모드 판정은 여기를 쓰지 않는다(사람 경로에는 도우미가 없다 — 영어회화 선례).
+ */
+export function stripPersonPathPrefix(pathname: string | null | undefined): string {
   const path = normalizePhraseHelperPath(pathname);
+  const m = /^\/(eunwoo|mama|appa)(\/.*)?$/.exec(path);
+  return m ? (m[2] ?? "/") : path;
+}
+
+/** 경로만으로 시험 화면인가(서버 렌더에서도 같은 답 — 첫 화면부터 깜빡임 없이 숨긴다). 사람 경로는 접두를 떼고 본다 */
+export function isExamScreenPath(pathname: string | null | undefined): boolean {
+  const path = stripPersonPathPrefix(pathname);
+  if (isPhraseHelperExamPath(path)) return true;
   return EXAM_SCREEN_EXTRA_PATHS.some((p) => p.re.test(path));
 }
 

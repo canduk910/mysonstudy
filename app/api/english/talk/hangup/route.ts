@@ -13,6 +13,8 @@
  * - 200 { ok:true, hungUp }
  * - 400 { ok:false, error:"invalid_input", messageKo }
  * - 501 { ok:false, error:"no_api_key", messageKo }
+ *
+ * 사람(SPEC §29-9 9): 화면이 `?person=`을 싣지만 **이 라우트는 사람으로 거르지 않는다** — 과금 이중 안전장치라 사람 값이 이상해도 끊는 것이 맞다.
  */
 
 import { NextResponse } from "next/server";

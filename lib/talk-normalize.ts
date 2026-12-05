@@ -35,6 +35,7 @@ import type {
   TalkTurnOrigin,
 } from "./ai/english/talk-schemas";
 import { TALK_LIMITS, TALK_SCRIPT_LANGS, TALK_SPEAKERS, TALK_TOPIC_KINDS, TALK_TURN_ORIGINS } from "./ai/english/talk-schemas";
+import { personFieldKeep } from "./person-scope";
 import { childTurnCount } from "./talk-transcript";
 import type { TalkImageRecord, TalkSessionRecord } from "./store";
 
@@ -174,6 +175,9 @@ export function normalizeTalkSessionRecord(d: unknown): TalkSessionRecord {
     sceneEn: sceneImageId === null ? null : strOrNull(o.sceneEn),
     createdAt,
     sortIndex: typeof o.sortIndex === "number" && Number.isFinite(o.sortIndex) ? o.sortIndex : null,
+    // 누가 한 대화인가(SPEC §29-9 1·9) — 필드를 골라 담는 정규화라 여기서 지키지 않으면 설명 한 번·Firestore 읽기·쓰기에서 조용히 사라져
+    // 다른 사람 대화가 은우 것이 된다. 키가 있으면 값 그대로(모르는 값도 — 누구 것도 아님), 없으면 만들지 않는다(옛 기록 바이트 그대로)
+    ...personFieldKeep(o),
   };
 }
 

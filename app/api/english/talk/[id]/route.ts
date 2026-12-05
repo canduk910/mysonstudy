@@ -9,9 +9,14 @@
  * - 404 { ok:false, error:"talk_not_found", messageKo }
  * - 403 { ok:false, error:"prod_guard", messageKo }
  * - 500 { ok:false, error:"delete_failed", messageKo }
+ * - 400 { ok:false, error:"invalid_input", messageKo } — `?person=` 값이 잘못됨
+ *
+ * 사람(SPEC §29-9 4): 자기 대화만 지운다 — 대화의 사람(`personOfRecord`, 없으면 은우)이 요청 사람과 다르면 404(남의 대화는 없는 것과 같다).
  */
 
 import { NextResponse } from "next/server";
+import { personOfRecord } from "@/lib/person-scope";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { isProdGuardError } from "@/lib/prod-guard";
 import { isFirestoreDocId } from "@/lib/reorder-contract";
 import { getStore } from "@/lib/store";
@@ -23,11 +28,17 @@ function json(body: TalkDeleteResponse, status = 200) {
   return NextResponse.json(body, { status });
 }
 
-export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const who = resolveRequestPerson(req, "eunwoo-english");
+  if (!who.ok) return who.response;
   if (!isFirestoreDocId(id)) return json({ ok: false, error: "talk_not_found", messageKo: "대화를 찾지 못했어요." }, 404);
   try {
-    const result = await getStore().deleteTalkSession(id);
+    const store = getStore();
+    const current = await store.getTalkSession(id);
+    if (!current) return json({ ok: false, error: "talk_not_found", messageKo: "이미 지워진 대화예요." }, 404);
+    if (personOfRecord(current, "eunwoo-english") !== who.person) return json({ ok: false, error: "talk_not_found", messageKo: "대화를 찾지 못했어요." }, 404);
+    const result = await store.deleteTalkSession(id);
     if (!result.ok) return json({ ok: false, error: "talk_not_found", messageKo: "이미 지워진 대화예요." }, 404);
     return json({ ok: true });
   } catch (err) {

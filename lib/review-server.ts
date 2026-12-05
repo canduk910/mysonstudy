@@ -64,11 +64,11 @@ export interface ReviewSourceRegistration {
 export const REVIEW_SOURCES: Readonly<Record<ReviewArea, readonly ReviewSourceRegistration[]>> = {
   english: [
     {
+      // 은우 단어장 단어 — 단어장은 가족 공용, 시험 기록은 그 사람 것만(SPEC §29-9 1·2). 입력 세션 자체를 사람으로 거른다(통계가 세션 순서 기반)
       kind: "en-word",
-      ownerOnly: true,
-      collect: async (store) => {
+      collect: async (store, person) => {
         const [books, quizzes] = await Promise.all([store.listVocabBooks(), store.listAllVocabQuizzes()]);
-        return englishWordItems(books, quizzes);
+        return englishWordItems(books, recordsOfPerson(quizzes, "eunwoo-english", person));
       },
     },
   ],
@@ -185,6 +185,14 @@ async function collectReviewSources(regs: readonly ReviewSourceRegistration[], s
 export function reviewSourcesFor(area: ReviewArea, person: Person): readonly ReviewSourceRegistration[] {
   const regs = REVIEW_SOURCES[area];
   return person === REVIEW_AREA_OWNER[area] ? regs : regs.filter((r) => !r.ownerOnly);
+}
+
+/**
+ * 그 사람이 이 항목 키의 종류를 복습할 수 있는가(Codex 리뷰 common-person_1 3 · SPEC §29-9 13) — 그 사람에게 열린 출처의 종류만.
+ * 엄마·은우가 큐에 없는 일본어 종류(`ja-word`·`ja-kanji`)를 손으로 만든 요청으로 저장하지 못하게 기록 라우트가 400을 가른다.
+ */
+export function reviewKindOpenFor(area: ReviewArea, person: Person, kind: ReviewKind): boolean {
+  return reviewSourcesFor(area, person).some((r) => r.kind === kind);
 }
 
 /** 주인 아닌 사람이 이 영역 복습을 쓸 수 있는가(사람별 출처가 하나라도 있다) — 라우트가 400을 가른다 */

@@ -580,8 +580,10 @@ export const REVIEW_NEW_ONLY_MIN_RUN = 5;
  * - 차례 온 기존 항목 = D 이전 마지막 이력 e의 (e.on + 간격[e.step]) ≤ D인 항목
  * - 한 판 = 그날 복습 ≥ 1 그리고 (그날 복습 ≥ REVIEW_DAILY_CAP, 또는 차례 온 기존 항목이 있고 전부 그날 복습, 또는 차례 온 것이 없고 그날 복습 ≥ REVIEW_NEW_ONLY_MIN_RUN)
  * 영역 분리는 호출측 책임.
+ * `liveItemKeys`(SPEC §29-9 11): 주면 "차례 온 기존 항목"은 그 집합 안의 항목만 센다 — 출처가 사라진 항목(지워진 단어장의 단어)은 큐에 다시
+ * 나오지 않으니 "전부 복습"을 영원히 막지 않게. 그날 복습한 기록(done)은 그대로 센다(기록은 남김). 없거나 null이면 지금처럼 전부.
  */
-export function reviewFullDays(schedules: readonly ReviewScheduleRecord[]): Set<string> {
+export function reviewFullDays(schedules: readonly ReviewScheduleRecord[], liveItemKeys: ReadonlySet<string> | null = null): Set<string> {
   const reviewedOn = new Map<string, Set<string>>(); // day → itemKeys
   for (const s of schedules) for (const e of s.history) {
     if (!reviewedOn.has(e.on)) reviewedOn.set(e.on, new Set());
@@ -594,6 +596,9 @@ export function reviewFullDays(schedules: readonly ReviewScheduleRecord[]): Set<
       let last: ReviewHistoryEntry | null = null;
       for (const e of s.history) if (e.on < day && (last === null || e.on >= last.on)) last = e;
       if (last === null) continue;
+      // 출처가 사라진 항목은 차례로 세지 않는다 — 단 **그날 복습한** 항목은 계속 센다(QA F1·Codex 4: 단어장을 나중에 지워도 지난 한 판이
+      // 소급해 사라지지 않게 — 판정 날짜가 넓어지기만 한다)
+      if (liveItemKeys !== null && !liveItemKeys.has(s.itemKey) && !done.has(s.itemKey)) continue;
       const step = Math.min(REVIEW_MAX_STEP, Math.max(0, last.step));
       if (shiftDateString(last.on, REVIEW_INTERVAL_DAYS[step]) <= day) dueBefore.push(s.itemKey);
     }

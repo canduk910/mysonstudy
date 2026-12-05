@@ -39,6 +39,7 @@ import { resizeToJpegDataUrl } from "@/lib/image-resize";
 import ImageCropper from "./image-cropper";
 import { VOCAB_LIMITS, type VocabCreateResponse } from "@/lib/vocab-create-contract";
 import type { VocabEntry, VocabExtractResponse } from "@/lib/vocab-extract-contract";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 
 // ---------------------------------------------------------------------------
 // 상태
@@ -76,7 +77,8 @@ interface ReviewMeta {
   failedPhotoCount: number;
 }
 
-export default function VocabbookPhotoFlow() {
+/** view — 누구의 화면인가(SPEC §29-9 3: 새 단어장 만들기는 누구나 — 만든 단어장은 공용). 저장 뒤 이동·목록 링크가 지금 사람 경로를 유지한다 */
+export default function VocabbookPhotoFlow({ view = ownerView("eunwoo-english") }: { view?: PersonView } = {}) {
   const router = useRouter();
 
   const [phase, setPhase] = useState<Phase>("pick");
@@ -339,7 +341,7 @@ export default function VocabbookPhotoFlow() {
           /* 보강 실패는 무시 — 상세에서 다시 만들 수 있다 */
         }
         // 뒤로가기로 이 화면에 다시 오지 않게 replace가 아니라 push(다시 만들 수 있게)
-        router.push(`/english/vocab/${data.id}`);
+        router.push(areaHref(view, `/english/vocab/${data.id}`));
         return;
       }
 
@@ -387,6 +389,7 @@ export default function VocabbookPhotoFlow() {
   if (phase === "review") {
     return (
       <VocabReview
+        listHref={areaHref(view, "/english/vocab")}
         entries={entries}
         excluded={excluded}
         editing={editing}
@@ -547,6 +550,7 @@ export default function VocabbookPhotoFlow() {
 // ---------------------------------------------------------------------------
 
 function VocabReview({
+  listHref,
   entries,
   excluded,
   editing,
@@ -562,6 +566,7 @@ function VocabReview({
   onSave,
   onBack,
 }: {
+  listHref: string;
   entries: VocabEntry[];
   excluded: Set<number>;
   editing: Set<number>;
@@ -838,7 +843,7 @@ function VocabReview({
       )}
 
       <p className="t-caption mt-6 text-center">
-        <Link href="/english/vocab" className="text-accent underline">
+        <Link href={listHref} className="text-accent underline">
           단어장 목록으로
         </Link>
       </p>

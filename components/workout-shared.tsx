@@ -22,7 +22,7 @@ import type {
 import { otherExercise, RETEST_DAY, setTotals, SETS_PER_EXERCISE } from "@/lib/workout";
 import { exerciseKo, stepName } from "@/lib/workout-voice";
 import { personFetch } from "@/lib/person-fetch";
-import { AREA_OWNER, type Person } from "@/lib/person-scope";
+import type { Person } from "@/lib/person-scope";
 
 /**
  * 운동·세트 이름(`풀업`·`풀업 1세트`)의 정의처는 lib/workout-voice.ts다 — 세션 음성 안내(§19-6)가 화면 글자와 같은 이름을 읽게
@@ -296,9 +296,10 @@ export function RepsSelect({
 
 /**
  * `POST /api/workout/*` — 응답 JSON이 깨졌으면 data=null(네트워크 예외는 호출부 catch로).
- * 사람(SPEC §29-8 3): 영역 API 관문(lib/person-fetch)으로 `?person=`를 붙인다 — 생략 = 운동 주인(아빠).
+ * 사람(SPEC §29-8 3): 영역 API 관문(lib/person-fetch)으로 `?person=`를 붙인다 — **필수**(기본값 없음 · Codex 리뷰 common-person_1 —
+ * 호출부가 사람을 빠뜨리면 조용히 아빠 기록으로 저장되던 구멍을 타입으로 막는다).
  */
-export async function postWorkout<Res>(url: string, body: unknown, person: Person = AREA_OWNER.workout): Promise<{ status: number; data: Res | null }> {
+export async function postWorkout<Res>(url: string, body: unknown, person: Person): Promise<{ status: number; data: Res | null }> {
   const res = await personFetch(person, url, {
     method: "POST",
     headers: { "content-type": "application/json" },

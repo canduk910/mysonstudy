@@ -6,7 +6,8 @@
  *
  * 순서(과금을 막는 쪽이 먼저):
  * 1. 본문·id 형식 → 400/404
- * 2. 대화 읽기 + 렌더 판정(`isRenderableTalkSession`) → 404
+ * 2. 대화 읽기 + 렌더 판정(`isRenderableTalkSession`) + **사람 대조**(SPEC §29-9 9 — `?person=`, 없으면 은우. 다른 사람 대화면 404) →
+ *    캐시 반환·과금 호출 **전에**. 잘못된 `?person=`은 400(본문 검사 전)
  * 3. 범위 밖 번호(`pickTalkSentence` null) → 400 **과금 전에** — 잘못 받아 적은 옛 은우 턴(한자·가나, english.md §12-2 9)도 여기서 400
  * 4. 같은 문장의 설명이 이미 있으면 그것을 돌려준다(cached:true) — **AI 0회, 키가 없어도 된다**(두 번 탭해도 한 번 과금)
  * 5. 키 없음 → 501
@@ -23,6 +24,8 @@
  */
 
 import { NextResponse } from "next/server";
+import { personOfRecord } from "@/lib/person-scope";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { hasLlmKey } from "@/lib/ai/provider";
 import { z } from "zod";
 import { explainTalkSentence } from "@/lib/ai/client";
@@ -49,6 +52,8 @@ function json(body: TalkExplainResponse, status = 200) {
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const who = resolveRequestPerson(req, "eunwoo-english");
+  if (!who.ok) return who.response;
   let raw: unknown;
   try {
     raw = await req.json();
@@ -72,7 +77,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!isFirestoreDocId(id)) return json({ ok: false, error: "talk_not_found", messageKo: "대화를 찾지 못했어요." }, 404);
   const store = getStore();
   const record = await store.getTalkSession(id);
-  if (!isRenderableTalkSession(record)) {
+  // 사람 대조 — 캐시 반환·키 검사·호출 I보다 먼저(남의 대화 설명을 보이지도, 과금하지도 않는다)
+  if (!isRenderableTalkSession(record) || personOfRecord(record, "eunwoo-english") !== who.person) {
     return json({ ok: false, error: "talk_not_found", messageKo: "대화를 찾지 못했어요. 지워졌을 수 있어요." }, 404);
   }
 

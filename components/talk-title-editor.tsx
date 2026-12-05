@@ -9,11 +9,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { personFetch } from "@/lib/person-fetch";
+import type { Person } from "@/lib/person-scope";
 import { TALK_TITLE_MAX_CHARS, type TalkRenameResponse } from "@/lib/talk-contract";
 
 type Phase = "idle" | "saving" | "error";
 
-export default function TalkTitleEditor({ id, titleKo }: { id: string; titleKo: string }) {
+/** person — 누구의 대화인가(SPEC §29-9 4 — 이름은 그 사람 대화만, 서버가 다시 본다). 없으면 영역 주인(은우) */
+export default function TalkTitleEditor({ id, titleKo, person }: { id: string; titleKo: string; person: Person }) {
   const router = useRouter();
   const [displayTitle, setDisplayTitle] = useState(titleKo);
   const [editing, setEditing] = useState(false);
@@ -55,7 +58,7 @@ export default function TalkTitleEditor({ id, titleKo }: { id: string; titleKo: 
     setPhase("saving");
     setErrorMsg(null);
     try {
-      const res = await fetch(`/api/english/talk/${encodeURIComponent(id)}/rename`, {
+      const res = await personFetch(person, `/api/english/talk/${encodeURIComponent(id)}/rename`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ titleKo: next }),

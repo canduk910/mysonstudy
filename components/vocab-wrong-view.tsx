@@ -24,6 +24,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { prefetchSpeech, speak, stopSpeaking } from "@/lib/speech";
 import { MASTERY_STREAK } from "@/lib/vocab-mastery";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 import s from "./vocab-wrong-view.module.css";
 
 /** 오답노트 한 줄 — 서버가 정의 있는 단어마다 집계를 붙여 넘긴다 */
@@ -65,9 +66,11 @@ interface VocabWrongViewProps {
   rows: WrongWordRow[];
   /** 이 DAY에서 시험을 한 번이라도 봤는가(전체 세션 수 > 0) — 빈 상태 안내 분기 */
   hasQuizzes: boolean;
+  /** 누구의 화면인가(SPEC §29-9) — 링크는 지금 사람 경로 유지. 없으면 주인 옛 경로 */
+  view?: PersonView;
 }
 
-export default function VocabWrongView({ id, titleKo, dayLabel, rows, hasQuizzes }: VocabWrongViewProps) {
+export default function VocabWrongView({ id, titleKo, dayLabel, rows, hasQuizzes, view = ownerView("eunwoo-english") }: VocabWrongViewProps) {
   const [filter, setFilter] = useState<FilterKey>(hasQuizzes ? "wrong" : "all");
   // 오답노트의 🔊가 즉시 나게 단어를 미리 받아 둔다(합성은 1.3초라 캐시 적중이 유일한 길).
   useEffect(() => prefetchSpeech(rows.map((r) => r.word), "en-US"), [rows]);
@@ -91,10 +94,10 @@ export default function VocabWrongView({ id, titleKo, dayLabel, rows, hasQuizzes
           시험을 한 번 보면, 여기에 <b>틀린 단어</b>가 모여요. {MASTERY_STREAK}번 연속 맞히면 졸업이에요!
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
-          <Link href={`/english/vocab/${id}/quiz`} className="u-btn u-btn-primary">
+          <Link href={areaHref(view, `/english/vocab/${id}/quiz`)} className="u-btn u-btn-primary">
             <span aria-hidden>📝</span> 시험 보러 가기
           </Link>
-          <Link href={`/english/vocab/${id}`} className="u-btn u-btn-secondary">
+          <Link href={areaHref(view, `/english/vocab/${id}`)} className="u-btn u-btn-secondary">
             <span aria-hidden>📖</span> 단어장으로
           </Link>
         </div>
@@ -148,7 +151,7 @@ export default function VocabWrongView({ id, titleKo, dayLabel, rows, hasQuizzes
 
       {/* 재시험 진입 — 틀린·미졸업 단어가 있을 때만 */}
       {wrongOpenCount > 0 ? (
-        <Link href={`/english/vocab/${id}/quiz?mode=wrong`} className={`u-btn u-btn-primary ${s.reviewBtn}`}>
+        <Link href={areaHref(view, `/english/vocab/${id}/quiz?mode=wrong`)} className={`u-btn u-btn-primary ${s.reviewBtn}`}>
           <span aria-hidden>🔁</span> 틀린 단어 {wrongOpenCount}개 다시 풀기
         </Link>
       ) : null}
@@ -187,10 +190,10 @@ export default function VocabWrongView({ id, titleKo, dayLabel, rows, hasQuizzes
       )}
 
       <div className={s.footer}>
-        <Link href={`/english/vocab/${id}`} className="u-btn u-btn-secondary" onClick={() => stopSpeaking()}>
+        <Link href={areaHref(view, `/english/vocab/${id}`)} className="u-btn u-btn-secondary" onClick={() => stopSpeaking()}>
           <span aria-hidden>📖</span> 단어장으로
         </Link>
-        <Link href={`/english/vocab/${id}/quiz`} className="u-btn u-btn-secondary">
+        <Link href={areaHref(view, `/english/vocab/${id}/quiz`)} className="u-btn u-btn-secondary">
           <span aria-hidden>📝</span> 전체 시험 보기
         </Link>
       </div>

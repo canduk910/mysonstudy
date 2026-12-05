@@ -153,13 +153,13 @@ const talkSub = (o: Partial<StreakSubscriptionRecord> = {}) => sub({ id: "t1", c
   add(A, "대상 ⊂ 가족 셋 · 비지 않음", STREAK_MARKET_CATALOG.every((c) => c.persons.length > 0 && c.persons.every((p) => MARKET_PEOPLE.includes(p))));
   const en = STREAK_MARKET_CATALOG.find((c) => c.id === "en-talk")!;
   add(A, "영어회화 = 셋 모두 · 기본 90일 · 일정 30·60·90·120·200", en.persons.length === 3 && en.defaultPlan === 90 && JSON.stringify(en.plans) === "[30,60,90,120,200]");
-  // 사람별 기록 P1(SPEC §29-4·§29-8 2·9) — 오늘의 일본어·생활영어·운동은 셋 모두, 은우 영어는 P2 전까지 은우만
-  add(A, "래퍼 대상 — 일본어·생활영어·운동은 셋 모두(P1) · 은우 영어는 은우만(P2 전)", ["ja-daily", "workout", "mom-english"].every((c) => STREAK_MARKET_CATALOG.find((y) => y.id === c)!.persons.length === 3) && (() => {
+  // 사람별 기록 P1·P2(SPEC §29-4·§29-8 2·9·§29-9 7) — 오늘의 일본어·생활영어·운동(P1)·은우 영어(P2)는 셋 모두
+  add(A, "래퍼 대상 — 일본어·생활영어·운동(P1) · 은우 영어(P2)도 셋 모두 · 이름 📗 영어 단어장·자유대화", ["ja-daily", "workout", "mom-english", "eunwoo-english"].every((c) => STREAK_MARKET_CATALOG.find((y) => y.id === c)!.persons.length === 3) && (() => {
     const k = STREAK_MARKET_CATALOG.find((y) => y.id === "eunwoo-english")!;
-    return k.persons.length === 1 && k.persons[0] === "eunwoo";
+    return `${k.emoji} ${k.nameKo}` === "📗 영어 단어장·자유대화";
   })());
   add(A, "코스 이름에서 사람을 뺀다(§29-4)", STREAK_MARKET_CATALOG.every((c) => !/아빠|엄마|은우/.test(c.nameKo)), STREAK_MARKET_CATALOG.map((c) => c.nameKo).join(" / "));
-  add(A, "코스 화면 — 영어회화·사람별 래퍼는 그 사람 허브 아래(§29-2) · 은우 영어는 기존 영역(P2 전)", marketCourseHref("en-talk", "mama") === "/mama/en-talk" && marketCourseHref("en-talk", "eunwoo") === "/eunwoo/en-talk" && marketCourseHref("ja-daily", "appa") === "/appa/japanese/daily" && marketCourseHref("ja-daily", "mama") === "/mama/japanese/daily" && marketCourseHref("workout", "appa") === "/appa/workout" && marketCourseHref("workout", "eunwoo") === "/eunwoo/workout" && marketCourseHref("mom-english", "mama") === "/mama/mom" && marketCourseHref("mom-english", "appa") === "/appa/mom" && marketCourseHref("eunwoo-english", "eunwoo") === "/english");
+  add(A, "코스 화면 — 영어회화·사람별 래퍼는 그 사람 허브 아래(§29-2) · 은우 영어는 은우면 기존 영역, 엄마·아빠는 /{사람}/english(P2)", marketCourseHref("en-talk", "mama") === "/mama/en-talk" && marketCourseHref("en-talk", "eunwoo") === "/eunwoo/en-talk" && marketCourseHref("ja-daily", "appa") === "/appa/japanese/daily" && marketCourseHref("ja-daily", "mama") === "/mama/japanese/daily" && marketCourseHref("workout", "appa") === "/appa/workout" && marketCourseHref("workout", "eunwoo") === "/eunwoo/workout" && marketCourseHref("mom-english", "mama") === "/mama/mom" && marketCourseHref("mom-english", "appa") === "/appa/mom" && marketCourseHref("eunwoo-english", "eunwoo") === "/english" && marketCourseHref("eunwoo-english", "mama") === "/mama/english" && marketCourseHref("eunwoo-english", "appa") === "/appa/english");
   add(A, "이름(§28-11 9) — 영어회화 🏅 완강 · 래퍼 🎯 목표 달성", marketDoneWord("en-talk").word === "완강" && marketDoneWord("en-talk").emoji === "🏅" && MARKET_COURSE_IDS.filter((c) => c !== "en-talk").every((c) => marketDoneWord(c).word === "목표 달성" && marketDoneWord(c).emoji === "🎯"));
 }
 
@@ -171,7 +171,7 @@ const talkSub = (o: Partial<StreakSubscriptionRecord> = {}) => sub({ id: "t1", c
   const ctx = { todayKst: TODAY, nowIso: iso(TODAY), newId: "new1" };
   const ok = decideSubscribe({ person: "appa", courseId: "en-talk", planDays: 90 }, [], ctx);
   add(A, "정상 → active · startDay = KST 오늘 · 확정 칸 비움", ok.kind === "ok" && ok.record.startDay === TODAY && ok.record.status === "active" && ok.record.doneDays === null && ok.record.completedOn === null && ok.record.id === "new1");
-  add(A, "대상 아님(엄마의 은우 영어 — P2 전) 400 · 엄마의 운동은 이제 대상(§29-4)", decideSubscribe({ person: "mama", courseId: "eunwoo-english", planDays: 30 }, [], ctx).kind === "invalid" && decideSubscribe({ person: "mama", courseId: "workout", planDays: 30 }, [], ctx).kind === "ok");
+  add(A, "엄마의 은우 영어(P2)·엄마의 운동(P1)은 이제 대상(§29-4·§29-9 7)", decideSubscribe({ person: "mama", courseId: "eunwoo-english", planDays: 30 }, [], ctx).kind === "ok" && decideSubscribe({ person: "appa", courseId: "eunwoo-english", planDays: 30 }, [], ctx).kind === "ok" && decideSubscribe({ person: "mama", courseId: "workout", planDays: 30 }, [], ctx).kind === "ok");
   add(A, "일정 아님(일본어 120일) 400", decideSubscribe({ person: "appa", courseId: "ja-daily", planDays: 120 }, [], ctx).kind === "invalid");
   add(A, "카탈로그 밖 일정(45일) 400", decideSubscribe({ person: "appa", courseId: "en-talk", planDays: 45 }, [], ctx).kind === "invalid");
   const live = sub({ courseId: "en-talk", id: "old" });
@@ -552,7 +552,7 @@ async function packCheck() {
   const req = createRequire(import.meta.url);
   const PS = req("../lib/person-scope.ts") as typeof import("../lib/person-scope");
   const PF = req("../lib/person-fetch.ts") as typeof import("../lib/person-fetch");
-  add(A, "영역 주인 — 오늘의 일본어·운동 아빠 · 생활영어 엄마 · 은우 영어 은우 · P1 열린 영역 셋", PS.AREA_OWNER["ja-daily"] === "appa" && PS.AREA_OWNER.workout === "appa" && PS.AREA_OWNER.mom === "mama" && PS.AREA_OWNER["eunwoo-english"] === "eunwoo" && JSON.stringify(PS.PERSON_AREAS_OPEN) === JSON.stringify(["ja-daily", "mom", "workout"]));
+  add(A, "영역 주인 — 오늘의 일본어·운동 아빠 · 생활영어 엄마 · 은우 영어 은우 · 열린 영역 넷(P1 셋 + P2 은우 영어)", PS.AREA_OWNER["ja-daily"] === "appa" && PS.AREA_OWNER.workout === "appa" && PS.AREA_OWNER.mom === "mama" && PS.AREA_OWNER["eunwoo-english"] === "eunwoo" && JSON.stringify(PS.PERSON_AREAS_OPEN) === JSON.stringify(["ja-daily", "mom", "workout", "eunwoo-english"]));
   add(
     A,
     "기록의 사람 — 필드 없음 = 주인 · 올바른 값 그대로 · 모르는 값·null은 누구 것도 아님(주인으로 접지 않음)",
@@ -563,9 +563,9 @@ async function packCheck() {
   const pp = (raw: string | null, area: Parameters<typeof PS.parsePersonParam>[1]) => PS.parsePersonParam(raw, area);
   add(
     A,
-    "API person — 없으면 주인 · 열린 영역은 셋 다 · 빈 값·모르는 값 400 · 열리지 않은 영역(은우 영어)의 다른 사람 400",
+    "API person — 없으면 주인 · 열린 영역은 셋 다(은우 영어 P2 포함) · 빈 값·모르는 값 400",
     JSON.stringify(pp(null, "workout")) === '{"ok":true,"person":"appa"}' && JSON.stringify(pp(null, "mom")) === '{"ok":true,"person":"mama"}' && pp("eunwoo", "mom").ok && pp("mama", "workout").ok && pp("eunwoo", "ja-daily").ok &&
-      !pp("", "workout").ok && !pp("grandma", "workout").ok && !pp("mama", "eunwoo-english").ok && pp("eunwoo", "eunwoo-english").ok,
+      !pp("", "workout").ok && !pp("grandma", "workout").ok && pp("mama", "eunwoo-english").ok && pp("appa", "eunwoo-english").ok && pp("eunwoo", "eunwoo-english").ok && JSON.stringify(pp(null, "eunwoo-english")) === '{"ok":true,"person":"eunwoo"}' && !pp("grandma", "eunwoo-english").ok,
   );
   const q = (u: string) => PS.personQueryRaw(`http://x${u}`);
   add(A, "API person 원문 — 없음 null · 하나는 그 값 · 여러 개(?person=appa&person=mama)는 \"\"이라 400(QA P3) · 라우트·복습 둘 다 personQueryRaw", q("/api/mom/lessons") === null && q("/api/mom/lessons?person=mama") === "mama" && q("/api/mom/lessons?person=appa&person=mama") === "" && !PS.parsePersonParam(q("/a?person=appa&person=appa"), "mom").ok && /personQueryRaw\(req\.url\)/.test(src("../lib/person-server.ts")) && ["../app/api/review/[area]/route.ts", "../app/api/review/record/route.ts"].every((f) => /parseReviewPerson\(personQueryRaw\(req\.url\), area\)/.test(src(f))));
@@ -578,7 +578,8 @@ async function packCheck() {
   );
   add(A, "기기 저장 키 — 주인은 옛 키 그대로 · 다른 사람만 접미", PS.personStorageKey("k", "workout", "appa") === "k" && PS.personStorageKey("k", "workout", "mama") === "k:mama" && PS.personStorageKey("k", "mom", "mama") === "k");
   // 얇은 실제 라우트(§29-8 5) — 사람마다 같은 화면 본문에 그 사람 view를 서버 prop으로
-  const ROUTES = ["japanese/daily/page.tsx", "japanese/daily/[n]/page.tsx", "japanese/review/page.tsx", "mom/page.tsx", "mom/lesson/[id]/page.tsx", "mom/test/[week]/page.tsx", "mom/review/page.tsx", "workout/page.tsx"];
+  const EN_ROUTES = ["english/page.tsx", "english/vocab/page.tsx", "english/vocab/new/page.tsx", "english/vocab/history/page.tsx", "english/vocab/wrong/page.tsx", "english/vocab/[id]/page.tsx", "english/vocab/[id]/quiz/page.tsx", "english/vocab/[id]/speak/page.tsx", "english/vocab/[id]/wrong/page.tsx", "english/vocab/[id]/history/page.tsx", "english/talk/page.tsx", "english/talk/[id]/page.tsx", "english/review/page.tsx", "english/layout.tsx"];
+  const ROUTES = ["japanese/daily/page.tsx", "japanese/daily/[n]/page.tsx", "japanese/review/page.tsx", "mom/page.tsx", "mom/lesson/[id]/page.tsx", "mom/test/[week]/page.tsx", "mom/review/page.tsx", "workout/page.tsx", ...EN_ROUTES];
   const badRoute: string[] = [];
   for (const p of PS.PERSONS) {
     for (const r of ROUTES) {
@@ -588,13 +589,15 @@ async function packCheck() {
       if (!t.includes(`personPathView("${p}")`) || /usePathname|headers\(\)/.test(t)) badRoute.push(`${p}/${r}`);
     }
   }
-  add(A, "사람 경로 = 얇은 실제 라우트 — 셋 × 8 화면이 그 사람 personPathView를 서버 prop으로(usePathname·헤더 추론 없음)", badRoute.length === 0, badRoute.join(" "));
-  const OWNER = [["app/japanese/daily/page.tsx", "ja-daily"], ["app/japanese/daily/[n]/page.tsx", "ja-daily"], ["app/mom/page.tsx", "mom"], ["app/mom/lesson/[id]/page.tsx", "mom"], ["app/mom/test/[week]/page.tsx", "mom"], ["app/mom/review/page.tsx", "mom"], ["app/workout/page.tsx", "workout"]];
+  add(A, "사람 경로 = 얇은 실제 라우트 — 셋 × (8 + 은우 영어 13화면·셸) 그 사람 personPathView를 서버 prop으로(usePathname·헤더 추론 없음)", badRoute.length === 0, badRoute.join(" "));
+  const OWNER = [["app/japanese/daily/page.tsx", "ja-daily"], ["app/japanese/daily/[n]/page.tsx", "ja-daily"], ["app/mom/page.tsx", "mom"], ["app/mom/lesson/[id]/page.tsx", "mom"], ["app/mom/test/[week]/page.tsx", "mom"], ["app/mom/review/page.tsx", "mom"], ["app/workout/page.tsx", "workout"], ...["page.tsx", "vocab/page.tsx", "vocab/new/page.tsx", "vocab/history/page.tsx", "vocab/wrong/page.tsx", "vocab/[id]/page.tsx", "vocab/[id]/quiz/page.tsx", "vocab/[id]/speak/page.tsx", "vocab/[id]/wrong/page.tsx", "vocab/[id]/history/page.tsx", "talk/page.tsx", "talk/[id]/page.tsx", "review/page.tsx"].map((r) => [`app/english/${r}`, "eunwoo-english"])];
   add(A, "주인 옛 경로는 그대로 주인 화면 — ownerView(영역)", OWNER.every(([f, a]) => src(`../${f}`).includes(`ownerView("${a}")`)), "");
   // helper 정적 잠금(§29-8 3 · QA common_person_1 P2-2) — 사람 경로 화면 본문이 import하는 `@/components`·`@/lib`·상대 경로 전체(폐쇄)에서
   // 영역 API를 helper 없이 부르는 곳이 없다: fetch(·new Request(·sendBeacon(의 첫 인자가 ① 영역 경로로 시작하는 문자열·템플릿이거나
   // ② 그런 값을 가진 상수 이름(같은 파일 또는 폐쇄 안 다른 파일의 const)이면 실패. personFetch(…)·postWorkout(…)는 helper라 대상이 아니다.
-  const AREA_PATH_RE = /^\/api\/(japanese\/daily(?!\/transcribe)|review(\/|$)|mom\/|workout\/|push\/workout-rest)/;
+  // P2(§29-9 5·Codex 리뷰 common-person_1 12): 은우 영어의 사람 범위 API — 자유대화 전부 · 단어장 시험 저장(`/{id}/quiz`)·삭제·순서(`/{id}`)
+  // (판독 `/extract`·말하기 전사 `/speak-transcribe`·공용 단어장 편집 `/{id}/add-word` 등은 사람이 없는 공용 API라 대상 밖)
+  const AREA_PATH_RE = /^\/api\/(japanese\/daily(?!\/transcribe)|review(\/|$)|mom\/|workout\/|push\/workout-rest|english\/talk(\/|$)|english\/vocab\/(?!speak-transcribe$|extract$)[^/]+(\/quiz)?$)/;
   const codeOf = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/[^\n]*/g, "$1");
   const resolveImport = (from: string, spec: string): string | null => {
     let base: string;
@@ -608,7 +611,7 @@ async function packCheck() {
   const scanHelperLock = (override: Record<string, string> = {}) => {
     const read = (f: string) => codeOf(override[f] ?? src(`../${f}`));
     const seen = new Set<string>();
-    const queue = ["components/area-pages/ja-daily-pages.tsx", "components/area-pages/mom-pages.tsx", "components/area-pages/workout-pages.tsx"];
+    const queue = ["components/area-pages/ja-daily-pages.tsx", "components/area-pages/mom-pages.tsx", "components/area-pages/workout-pages.tsx", "components/area-pages/english-pages.tsx"];
     while (queue.length > 0) {
       const f = queue.shift()!;
       if (seen.has(f)) continue;
@@ -624,10 +627,12 @@ async function packCheck() {
     const bad: string[] = [];
     for (const f of seen) {
       const t = read(f);
-      for (const m of t.matchAll(/(?<![\w$.])(?:fetch|new\s+Request|(?:navigator\.)?sendBeacon)\s*\(\s*([^,)]+)/g)) {
+      // window.fetch·globalThis.fetch·self.fetch·window.navigator.sendBeacon도 같은 직접 호출(Codex 리뷰 common-person_1 12 — 앞 점 때문에 놓치던 구멍)
+      for (const m of t.matchAll(/(?<![\w$.])(?:(?:window|globalThis|self)\s*\.\s*)?(?:fetch|new\s+Request|(?:navigator\s*\.\s*)?sendBeacon)\s*\(\s*([^,)]+)/g)) {
         const arg = m[1].trim();
         const lit = /^(["'`])(.*)$/.exec(arg);
-        const val = lit ? lit[2] : /^[A-Za-z_$][\w$]*$/.test(arg) ? (consts.get(`${f}#${arg}`) ?? consts.get(`*#${arg}`) ?? null) : null;
+        // 끝 따옴표를 떼고 본다 — 끝 고정(`$`) 패턴(단어장 `/{id}/quiz`)이 닫는 따옴표 때문에 놓치지 않게
+        const val = lit ? lit[2].replace(/["'`]\s*$/, "") : /^[A-Za-z_$][\w$]*$/.test(arg) ? (consts.get(`${f}#${arg}`) ?? consts.get(`*#${arg}`) ?? null) : null;
         if (val !== null && AREA_PATH_RE.test(val)) bad.push(`${f}:${arg.slice(0, 40)}`);
       }
     }
@@ -643,9 +648,13 @@ async function packCheck() {
     ["템플릿", wsSrc.replace("personFetch(person, REST_ALERT_PATH, { cache", "fetch(`/api/workout/${\"cycle\"}`, { cache")],
     ["new Request", wsSrc.replace("personFetch(person, REST_ALERT_PATH, { cache", "fetch(new Request(REST_ALERT_PATH), { cache").replace("fetch(new Request", "void 0; new Request")],
     ["lib 쪽 직접 fetch", `${src("../lib/person-fetch.ts")}\nexport const leak = () => fetch("/api/mom/lessons");`],
+    ["window.fetch", wsSrc.replace("personFetch(person, REST_ALERT_PATH, { cache", "window.fetch(REST_ALERT_PATH, { cache")],
+    ["globalThis.fetch", wsSrc.replace("personFetch(person, REST_ALERT_PATH, { cache", "globalThis.fetch(REST_ALERT_PATH, { cache")],
+    ["영어 시험 저장 직접 fetch", wsSrc.replace("personFetch(person, REST_ALERT_PATH, { cache", "fetch(`/api/english/vocab/${\"b1\"}/quiz`, { cache")],
+    ["영어 자유대화 직접 sendBeacon", wsSrc.replace("personFetch(person, REST_ALERT_PATH, { cache", "window.navigator.sendBeacon(\"/api/english/talk/hangup\", { cache")],
   ];
   const caught = probes.map(([name, text]) => [name, scanHelperLock(name === "lib 쪽 직접 fetch" ? { "lib/person-fetch.ts": text } : { [ws]: text }).bad.length > 0] as const);
-  add(A, "helper 정적 잠금 반례 — 상수 경유·템플릿·new Request·lib 쪽 직접 fetch를 넣으면 실패한다(메모리 주입)", probes.every(([, t]) => t !== wsSrc) && caught.every(([, c]) => c), caught.map(([n, c]) => `${n}:${c ? "잡음" : "놓침"}`).join(" · "));
+  add(A, "helper 정적 잠금 반례 — 상수 경유·템플릿·new Request·lib 쪽 직접 fetch·window/globalThis.fetch·영어 시험 저장·자유대화 sendBeacon을 넣으면 실패한다(메모리 주입)", probes.every(([, t]) => t !== wsSrc) && caught.every(([, c]) => c), caught.map(([n, c]) => `${n}:${c ? "잡음" : "놓침"}`).join(" · "));
   // 영역 라우트 — 전부 resolveRequestPerson / parseReviewPerson로 사람을 읽는다
   const API = ["app/api/japanese/daily/route.ts", "app/api/japanese/daily/sessions/route.ts", "app/api/japanese/daily/session/[n]/route.ts", "app/api/mom/lessons/route.ts", "app/api/mom/tests/route.ts", "app/api/mom/tests/[id]/summary/route.ts", "app/api/workout/cycle/route.ts", "app/api/workout/log/route.ts", "app/api/workout/undo/route.ts", "app/api/workout/injury/route.ts", "app/api/push/workout-rest/route.ts"];
   const badApi = API.filter((f) => !/resolveRequestPerson\(req, "(ja-daily|mom|workout)"\)/.test(src(`../${f}`)));
@@ -656,7 +665,7 @@ async function packCheck() {
   add(
     A,
     "허브 과목 목록 — 열린 코스를 그 사람 경로로(엄마 /mama/mom·/mama/japanese/daily·/mama/workout · 은우 셋 · 아빠 /appa/workout·/appa/mom)",
-    ["/mama/mom", "/mama/japanese/daily", "/mama/workout"].every((h) => hub("mama").includes(`href="${h}"`)) && ["/eunwoo/japanese/daily", "/eunwoo/mom", "/eunwoo/workout"].every((h) => hub("eunwoo").includes(`href="${h}"`)) && ["/appa/workout", "/appa/mom"].every((h) => hub("appa").includes(`href="${h}"`)),
+    ["/mama/mom", "/mama/japanese/daily", "/mama/workout"].every((h) => hub("mama").includes(`href="${h}"`)) && ["/eunwoo/japanese/daily", "/eunwoo/mom", "/eunwoo/workout"].every((h) => hub("eunwoo").includes(`href="${h}"`)) && ["/appa/workout", "/appa/mom", "/appa/english"].every((h) => hub("appa").includes(`href="${h}"`)) && hub("mama").includes('href="/mama/english"'),
   );
 }
 

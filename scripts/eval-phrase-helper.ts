@@ -16,6 +16,7 @@
 
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { isExamScreenPath } from "../lib/exam-screen";
 import {
   PHRASE_HELPER_INPUT_MAX,
   PHRASE_HELPER_INPUT_MESSAGES_KO,
@@ -900,12 +901,14 @@ async function runAppChecks(): Promise<CheckResult[]> {
   const pages = execSync(`find app -name page.tsx`, { cwd: root, encoding: "utf-8" }).split("\n").filter(Boolean);
   const routeOf = (f: string) => "/" + f.replace(/^app\//, "").replace(/\/?page\.tsx$/, "").replace(/\[[^\]]+\]/g, "x");
   const examLike = pages.filter((f) => /\/(quiz|test|take|retake|speak)\/page\.tsx$/.test(f));
-  const missedExam = examLike.filter((f) => !isPhraseHelperExamPath(routeOf(f)));
+  // 사람 경로(SPEC §29-8 5·§29-9 5)에는 도우미가 없다 — 그 시험 라우트는 시험 화면 판정(isExamScreenPath — 사람 접두를 떼고 본다)으로 확인한다
+  const isPersonRoute = (r: string) => /^\/(eunwoo|mama|appa)\//.test(r);
+  const missedExam = examLike.filter((f) => (isPersonRoute(routeOf(f)) ? !isExamScreenPath(routeOf(f)) || phraseHelperModeForPath(routeOf(f)) !== null : !isPhraseHelperExamPath(routeOf(f))));
   add(`app/의 시험 라우트(quiz·test·take·retake) ${examLike.length}개가 전부 시험 경로`, examLike.length >= 8 && missedExam.length === 0, missedExam.join(", "));
   const helperPages = pages.filter((f) => phraseHelperModeForPath(routeOf(f)) !== null);
   const noHelper = pages.filter((f) => phraseHelperModeForPath(routeOf(f)) === null).map(routeOf);
   add(
-    "도우미가 없는 페이지 = 홈·사람 고르기(은우·엄마·아빠)·가족 보드·수학·운동·엄마의 생활영어·잠금 화면·🛒 스트릭 마켓·🗽 매일 영어회화(사람 허브 아래)·사람 경로 영역 화면(§29)뿐",
+    "도우미가 없는 페이지 = 홈·사람 고르기(은우·엄마·아빠)·가족 보드·수학·운동·엄마의 생활영어·잠금 화면·🛒 스트릭 마켓·🗽 매일 영어회화(사람 허브 아래)·사람 경로 영역 화면(§29 — P2 은우 영어 포함)뿐",
     noHelper.every(
       (r) =>
         r === "/" ||
@@ -923,7 +926,9 @@ async function runAppChecks(): Promise<CheckResult[]> {
         r === "/market" ||
         /^\/(eunwoo|mama|appa)\/en-talk(\/|$)/.test(r) ||
         // 2026-12-03 SPEC §29-8 5 — 사람 경로(얇은 실제 라우트: 오늘의 일본어·그 복습·생활영어·운동). 첫 조각이 사람이라 도우미 모드 없음(P1 — 주인 옛 경로는 그대로)
-        /^\/(eunwoo|mama|appa)\/(japanese\/daily|japanese\/review|mom|workout)(\/|$)/.test(r),
+        /^\/(eunwoo|mama|appa)\/(japanese\/daily|japanese\/review|mom|workout)(\/|$)/.test(r) ||
+        // SPEC §29-9 5(P2) — 은우 영어 사람 경로(/{사람}/english…). 주인 옛 경로 /english…는 그대로 도우미(english-kid)
+        /^\/(eunwoo|mama|appa)\/english(\/|$)/.test(r),
     ) && helperPages.length > 30,
     noHelper.join(", "),
   );

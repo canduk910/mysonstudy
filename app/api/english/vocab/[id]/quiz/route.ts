@@ -14,6 +14,9 @@
  * - 404 { ok:false, error:"vocabbook_not_found", messageKo }
  * - 400 { ok:false, error:"invalid_input", messageKo, issues }
  * - 500 { ok:false, error:"save_failed", messageKo }
+ * - 400 { ok:false, error:"invalid_input", messageKo } — `?person=` 값이 잘못됨(lib/person-server, 단어장 확인보다 먼저)
+ *
+ * 사람(SPEC §29-9 1): `?person=` 없으면 영역 주인(은우 — 옛 화면). 저장 레코드에 그 사람을 찍는다(주인 포함 — 새 쓰기는 늘).
  */
 
 import { NextResponse } from "next/server";
@@ -23,7 +26,8 @@ import type { VocabQuizSubmitResponse } from "@/lib/vocab-quiz-contract";
 import { VOCAB_QUIZ_MODES } from "@/lib/vocab-quiz";
 import { REVIEW_MAX } from "@/lib/vocab-review";
 import { isRenderableVocabBook } from "@/lib/vocabbook-record";
-import { getStore } from "@/lib/store";
+import { resolveRequestPerson } from "@/lib/person-server";
+import { VocabBookGoneError, getStore } from "@/lib/store";
 
 export const runtime = "nodejs";
 
@@ -57,6 +61,8 @@ function json(body: VocabQuizSubmitResponse, status = 200) {
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const who = resolveRequestPerson(req, "eunwoo-english");
+  if (!who.ok) return who.response;
   const store = getStore();
 
   // 유령 bookId 방어 — 존재·렌더 가능 판정은 상세/보강과 **같은 함수**(lib/vocabbook-record.ts).
@@ -98,9 +104,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
   try {
     // bookId는 URL에서 — 본문 값을 믿지 않는다. 저장 계층이 items의 undefined를 마지막으로 조인다.
-    const record = await store.addVocabQuiz({ bookId: id, mode, startedAt, finishedAt, items });
+    const record = await store.addVocabQuiz({ bookId: id, mode, startedAt, finishedAt, items, person: who.person });
     return json({ ok: true, id: record.id });
   } catch (err) {
+    // 존재 확인과 저장 사이에 단어장이 지워졌다(저장 원자 단위 안 재확인) — 고아 시험 없이 404
+    if (err instanceof VocabBookGoneError) {
+      return json({ ok: false, error: "vocabbook_not_found", messageKo: "없거나 열 수 없는 단어장이에요." }, 404);
+    }
     console.error(`[/api/english/vocab/${id}/quiz] 시험 저장 실패:`, err);
     return json(
       { ok: false, error: "save_failed", messageKo: "시험 결과를 저장하지 못했어요. 잠시 후 다시 시도해 주세요." },

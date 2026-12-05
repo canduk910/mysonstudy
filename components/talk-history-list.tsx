@@ -20,13 +20,16 @@ import {
   type TalkHistoryItem,
   type TalkRenameResponse,
 } from "@/lib/talk-contract";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, ownerView, type PersonView } from "@/lib/person-scope";
 
 function minutes(sec: number): string {
   if (sec < 60) return `${Math.max(1, sec)}초`;
   return `${Math.floor(sec / 60)}분${sec % 60 >= 30 ? " 반" : ""}`;
 }
 
-export default function TalkHistoryList({ items }: { items: TalkHistoryItem[] }) {
+/** view — 누구의 목록인가(SPEC §29-9 4: 대화 목록·이름·삭제·순서는 그 사람 것만 — 서버가 다시 거른다). 없으면 주인 옛 경로 */
+export default function TalkHistoryList({ items, view = ownerView("eunwoo-english") }: { items: TalkHistoryItem[]; view?: PersonView }) {
   const router = useRouter();
   const [manageMode, setManageMode] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -42,7 +45,7 @@ export default function TalkHistoryList({ items }: { items: TalkHistoryItem[] })
     ids: visible.map((it) => it.id),
     enabled: manageMode,
     onPersist: async (orderedIds) => {
-      const res = await fetch("/api/english/talk/reorder", {
+      const res = await personFetch(view.person, "/api/english/talk/reorder", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderedIds }),
@@ -60,7 +63,7 @@ export default function TalkHistoryList({ items }: { items: TalkHistoryItem[] })
     setBusyId(item.id);
     setErrorKo(null);
     try {
-      const res = await fetch(`/api/english/talk/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+      const res = await personFetch(view.person, `/api/english/talk/${encodeURIComponent(item.id)}`, { method: "DELETE" });
       const data = (await res.json().catch(() => null)) as TalkDeleteResponse | null;
       if ((res.ok && data?.ok) || res.status === 404) {
         setDeletedIds((prev) => [...prev, item.id]);
@@ -85,7 +88,7 @@ export default function TalkHistoryList({ items }: { items: TalkHistoryItem[] })
     setBusyId(item.id);
     setErrorKo(null);
     try {
-      const res = await fetch(`/api/english/talk/${encodeURIComponent(item.id)}/rename`, {
+      const res = await personFetch(view.person, `/api/english/talk/${encodeURIComponent(item.id)}/rename`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ titleKo: next }),
@@ -211,7 +214,7 @@ export default function TalkHistoryList({ items }: { items: TalkHistoryItem[] })
                     <span aria-hidden>≡</span>
                   </div>
                 )}
-                <Link href={talkSessionHref(item.id)} className="u-item min-w-0 flex-1">
+                <Link href={areaHref(view, talkSessionHref(item.id))} className="u-item min-w-0 flex-1">
                   <span className="u-item-thumb" aria-hidden>
                     {item.topicKind === "vocab" ? "📓" : "💬"}
                   </span>

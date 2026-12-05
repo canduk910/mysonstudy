@@ -32,6 +32,7 @@ import {
   TALK_TOPIC_PRESETS,
   type TalkSpeed,
 } from "@/lib/talk-topics";
+import { ownerView, type PersonView } from "@/lib/person-scope";
 import s from "./talk.module.css";
 
 type Choice = { kind: "preset"; key: string } | { kind: "custom" } | { kind: "vocab"; id: string } | null;
@@ -40,10 +41,13 @@ export default function TalkStartView({
   vocabBooks,
   history,
   notes,
+  view = ownerView("eunwoo-english"),
 }: {
   vocabBooks: TalkVocabBookOption[];
   history: TalkHistoryItem[];
   notes: TalkAppNotes;
+  /** 누구의 대화인가(SPEC §29-9 4·9) — 서버가 prop으로 넘긴다. 📞 시작 때 컨트롤러에 고정된다. 없으면 주인 옛 경로 */
+  view?: PersonView;
 }) {
   const router = useRouter();
   const [choice, setChoice] = useState<Choice>(null);
@@ -88,7 +92,7 @@ export default function TalkStartView({
     const micPromise = acquireMicStream(); // getUserMedia 요청이 이 탭 안에서 나간다(권한 창)
     micPromise.catch(() => {}); // 실패는 컨트롤러가 받아 화면에 보인다
     const levelContext = createTalkLevelContext(); // 선생님 재생 중 기기 안 끼어들기 판정(§12-1) — 탭 안에서(iOS), 마이크 요청 뒤에
-    const controller = new TalkCallController({ topic, speed, notes, micPromise, audio, labelKo, levelContext });
+    const controller = new TalkCallController({ topic, speed, notes, micPromise, audio, labelKo, levelContext, person: view.person });
     setCall(controller);
     void controller.start();
   }
@@ -200,9 +204,9 @@ export default function TalkStartView({
         {!topic && <p className="t-caption text-center">주제를 고르거나 적으면 시작할 수 있어요. 한 번에 5분까지 이야기해요.</p>}
       </div>
 
-      <TalkHistoryList items={history} />
+      <TalkHistoryList items={history} view={view} />
 
-      {call && <TalkCallOverlay controller={call} onClose={onCloseCall} />}
+      {call && <TalkCallOverlay controller={call} onClose={onCloseCall} view={view} />}
     </>
   );
 }

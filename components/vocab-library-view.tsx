@@ -19,6 +19,8 @@ import { useReorder } from "@/components/use-reorder";
 import { formatKstDate } from "@/lib/kst";
 import type { TestStatusBadge } from "@/lib/test-status";
 import TestStatusChip from "@/components/test-status-chip";
+import { personFetch } from "@/lib/person-fetch";
+import { areaHref, canEditSharedContent, ownerView, type PersonView } from "@/lib/person-scope";
 
 /** 서버가 목록 줄에 필요한 것만 줄여 넘긴다 (레코드 전문 X — entries 배열이 무겁다) */
 export interface VocabLibraryItem {
@@ -37,11 +39,15 @@ export interface VocabLibraryItem {
 export default function VocabLibraryView({
   items,
   skippedCount = 0,
+  view = ownerView("eunwoo-english"),
 }: {
   items: VocabLibraryItem[];
   /** 서버가 읽지 못해 건너뛴 레코드 수 — 조용히 사라지게 두지 않는다(수학 서재와 같은 안내) */
   skippedCount?: number;
+  /** 누구의 화면인가(SPEC §29-9) — 사람 경로에서는 관리(순서·삭제) 버튼을 두지 않는다(공용 단어장 — 내용 편집은 주인 화면) */
+  view?: PersonView;
 }) {
+  const editable = canEditSharedContent(view);
   const router = useRouter();
   const [manageMode, setManageMode] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -61,7 +67,7 @@ export default function VocabLibraryView({
     ids: visibleItems.map((item) => item.id),
     enabled: reorderEnabled,
     onPersist: async (orderedIds) => {
-      const res = await fetch("/api/english/vocab/reorder", {
+      const res = await personFetch(view.person, "/api/english/vocab/reorder", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ orderedIds }),
@@ -90,7 +96,7 @@ export default function VocabLibraryView({
     setDeletingId(item.id);
     setErrorKo(null);
     try {
-      const res = await fetch(`/api/english/vocab/${encodeURIComponent(item.id)}`, {
+      const res = await personFetch(view.person, `/api/english/vocab/${encodeURIComponent(item.id)}`, {
         method: "DELETE",
       });
       const data = (await res.json().catch(() => null)) as
@@ -136,10 +142,10 @@ export default function VocabLibraryView({
        * 맞다 — 셸 최상단 메뉴에서 내려왔다. 아래 "내 단어장" 목록과 함께 정복 > {오답노트·새단어장·목록}.
        */}
       <div className="flex flex-col gap-2 sm:flex-row">
-        <Link href="/english/vocab/new" className="u-btn u-btn-primary flex-1">
+        <Link href={areaHref(view, "/english/vocab/new")} className="u-btn u-btn-primary flex-1">
           <span aria-hidden>📷</span> 사진으로 단어장 만들기
         </Link>
-        <Link href="/english/vocab/wrong" className="u-btn u-btn-secondary sm:flex-none">
+        <Link href={areaHref(view, "/english/vocab/wrong")} className="u-btn u-btn-secondary sm:flex-none">
           <span aria-hidden>📕</span> 오답노트
         </Link>
       </div>
@@ -147,7 +153,7 @@ export default function VocabLibraryView({
       <section aria-label="단어장 목록" className="mt-8">
         <div className="mb-3 flex items-baseline justify-between gap-3">
           <h2 className="t-section-title">내 단어장</h2>
-          {visibleItems.length > 0 && (
+          {editable && visibleItems.length > 0 && (
             <button
               type="button"
               onClick={toggleManage}
@@ -242,7 +248,7 @@ export default function VocabLibraryView({
                       <span aria-hidden>≡</span>
                     </div>
                   )}
-                  <Link href={`/english/vocab/${item.id}`} className="u-item min-w-0 flex-1">
+                  <Link href={areaHref(view, `/english/vocab/${item.id}`)} className="u-item min-w-0 flex-1">
                     <span className="u-item-thumb" aria-hidden>
                       📓
                     </span>

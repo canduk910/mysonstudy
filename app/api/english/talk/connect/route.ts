@@ -18,6 +18,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { resolveRequestPerson } from "@/lib/person-server";
 import { z } from "zod";
 import { TALK_SDP_MAX_CHARS, type TalkConnectRequest, type TalkConnectResponse } from "@/lib/talk-contract";
 import { connectTalkCall } from "@/lib/talk-gateway";
@@ -61,6 +62,10 @@ export async function POST(req: Request) {
       400,
     );
   }
+
+  // 사람(SPEC §29-9 9) — 검증만(잘못된 값 400 — 과금 호출 전). 선생님 지시문·공급자 입력에는 싣지 않는다
+  const who = resolveRequestPerson(req, "eunwoo-english");
+  if (!who.ok) return who.response;
 
   // 키 검사 — OpenAI 호출·스토어 읽기보다 먼저
   if (!hasTalkApiKey()) {

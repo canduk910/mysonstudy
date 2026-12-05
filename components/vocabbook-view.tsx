@@ -47,6 +47,7 @@ import type {
   VocabRelatedCandidate,
   VocabSuggestRelatedResponse,
 } from "@/lib/vocab-link-contract";
+import { areaHref, canEditSharedContent, ownerView, type PersonView } from "@/lib/person-scope";
 import TtsSpeedControl from "./tts-speed-control";
 import TtsEngineControl from "./tts-engine-control";
 import s from "./vocabbook-view.module.css";
@@ -114,13 +115,19 @@ interface VocabbookViewProps {
   dayLabel: string | null;
   /** 시험 게이트 — 서버가 계산해 전달(정의 있는 단어 ≥ 최소치). false면 시험 보기를 비활성으로 안내한다 */
   canQuiz: boolean;
+  /**
+   * 누구의 화면인가(SPEC §29-9 3·10) — 사람 경로면 공부만(보강·단어 담기·유의어 연결 UI를 두지 않는다 — 공용 단어장 편집은 주인 화면).
+   * 링크는 지금 사람 경로를 유지한다. 없으면 주인 옛 경로.
+   */
+  view?: PersonView;
 }
 
 /** 보강 버튼 상태 — 로딩 중엔 재클릭을 막고, 끝나면 안내 배너를 남긴다 */
 type EnrichPhase = "idle" | "loading" | "done" | "error";
 
-export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz }: VocabbookViewProps) {
+export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz, view = ownerView("eunwoo-english") }: VocabbookViewProps) {
   const router = useRouter();
+  const editable = canEditSharedContent(view);
   // 초기 렌더는 항상 표 — SSR과 첫 클라이언트 렌더가 같아야 hydration mismatch가 안 난다
   const [viewMode, setViewMode] = useState<ViewMode>("table");
   const [readAlong, setReadAlong] = useState(false);
@@ -304,7 +311,7 @@ export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz 
   // 시험 보기 — 표 툴바에서 표/카드 토글과 한 줄 동급. 게이트(canQuiz)가 false면 비활성 + 사유를
   // 곁들여, "영영 뜻을 먼저 만들면 시험을 볼 수 있다"는 흐름을 바로 옆 보강 버튼과 함께 읽히게 한다.
   const quizButton = canQuiz ? (
-    <Link href={`/english/vocab/${id}/quiz`} className={`u-btn u-btn-primary ${s.modeBtn}`}>
+    <Link href={areaHref(view, `/english/vocab/${id}/quiz`)} className={`u-btn u-btn-primary ${s.modeBtn}`}>
       <span aria-hidden>📝</span> 시험 보기
     </Link>
   ) : (
@@ -321,14 +328,14 @@ export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz 
 
   // 그림 보고 말하기(2026-10-03, SPEC §15-5) — 보기 5개가 필요 없어 영영 뜻이 하나라도 있으면 열린다.
   const speakButton = hasAnyDefinition ? (
-    <Link href={`/english/vocab/${id}/speak`} className={`u-btn u-btn-secondary ${s.modeBtn}`}>
+    <Link href={areaHref(view, `/english/vocab/${id}/speak`)} className={`u-btn u-btn-secondary ${s.modeBtn}`}>
       <span aria-hidden>🎤</span> 그림 보고 말하기
     </Link>
   ) : null;
 
   // 시험 기록 — 시험 보기 옆. **canQuiz 게이트와 무관하게 항상 활성**(기록 보기는 정의 유무와 무관하다).
   const historyButton = (
-    <Link href={`/english/vocab/${id}/history`} className={`u-btn u-btn-secondary ${s.modeBtn}`}>
+    <Link href={areaHref(view, `/english/vocab/${id}/history`)} className={`u-btn u-btn-secondary ${s.modeBtn}`}>
       <span aria-hidden>📊</span> 시험 기록
     </Link>
   );
@@ -337,7 +344,7 @@ export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz 
   const enrichLabel = hasAnyDefinition
     ? `영영 뜻·해석 다시 만들기${remainingToEnrich > 0 ? ` (${remainingToEnrich})` : ""}`
     : "영영 뜻 만들기";
-  const enrichButton = fullyEnriched ? null : (
+  const enrichButton = fullyEnriched || !editable ? null : (
     <button
       type="button"
       onClick={runEnrich}
@@ -375,7 +382,7 @@ export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz 
           <TtsEngineControl lang="en-US" />
         </div>
         {/* 정의 불변을 문구로도 드러낸다 — "다시 만들기"가 이미 있는 정의를 안 건드림을 안내 */}
-        {fullyEnriched ? null : (
+        {fullyEnriched || !editable ? null : (
           <p className={`t-caption ${s.enrichNote}`}>
             {hasAnyDefinition
               ? "이미 만든 영영 뜻은 그대로 두고, 비어 있는 뜻과 우리말 해석만 채워요."
@@ -395,7 +402,7 @@ export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz 
         <div className={s.cardChrome}>
           <div className={s.chromeRow}>
             <div className={s.chromeTitle}>
-              <Link href="/english/vocab" className={`u-navbtn ${s.backBtn}`}>
+              <Link href={areaHref(view, "/english/vocab")} className={`u-navbtn ${s.backBtn}`}>
                 ← 목록
               </Link>
               <span className={`t-caption ${s.titleText}`}>
@@ -445,10 +452,11 @@ export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz 
     entries.some((e) => e.word.trim().toLowerCase() === pickWord.trim().toLowerCase());
 
   return (
-    <LinkContext.Provider value={linkCtx}>
-      <AddWordContext.Provider value={setPickWord}>
+    // 사람 경로(공부만)에서는 두 컨텍스트를 null로 — 자식이 담기·연결 UI를 그리지 않는다(평범한 텍스트로 폴백)
+    <LinkContext.Provider value={editable ? linkCtx : null}>
+      <AddWordContext.Provider value={editable ? setPickWord : null}>
         {viewMode === "table" ? tableBody : cardBody}
-        {pickWord !== null && (
+        {editable && pickWord !== null && (
           <AddWordSheet
             bookId={id}
             word={pickWord}
@@ -456,7 +464,7 @@ export default function VocabbookView({ id, entries, titleKo, dayLabel, canQuiz 
             onClose={() => setPickWord(null)}
           />
         )}
-        {linkSource !== null && (
+        {editable && linkSource !== null && (
           <LinkSheet
             bookId={id}
             entries={entries}

@@ -24,6 +24,8 @@ import { isReviewQuizCorrect, reviewQuizOutcome, type ReviewQuizQuestion } from 
 import { reviewIntervalLabelKo, summarizeReviewResults, type ReviewRunResult } from "@/lib/review-schedule";
 import { speak, stopSpeaking } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
+import { personFetch } from "@/lib/person-fetch";
+import type { Person } from "@/lib/person-scope";
 import s from "./vocab-quiz-view.module.css";
 import r from "./review-quiz-runner.module.css";
 
@@ -38,6 +40,7 @@ export default function ReviewQuizRunner({
   failedSources,
   backHref,
   backLabel,
+  person,
 }: {
   questions: ReviewQuizQuestion[];
   skipped: number;
@@ -47,6 +50,8 @@ export default function ReviewQuizRunner({
   failedSources: number;
   backHref: string;
   backLabel: string;
+  /** 누구의 복습인가(SPEC §29-9 1 — 영어 복습 차례는 사람별). 기록은 그 사람 일정으로(`?person=`). **필수**(QA F2 — 빠뜨리면 조용히 은우 기록이 되던 구멍) */
+  person: Person;
 }) {
   usePhraseHelperBlock(); // 복습(문제 맞히기) 중에는 표현 도우미를 띄우지 않는다(SPEC §22-3)
   const [index, setIndex] = useState(0);
@@ -70,7 +75,7 @@ export default function ReviewQuizRunner({
     const outcome = reviewQuizOutcome(choice, question.card.answer.main);
     const req: ReviewRecordRequest = { area: "english", itemKey: question.card.itemKey, ...outcome };
     try {
-      const res = await fetch("/api/review/record", {
+      const res = await personFetch(person, "/api/review/record", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(req),
@@ -93,7 +98,7 @@ export default function ReviewQuizRunner({
     } finally {
       savingRef.current = false;
     }
-  }, []);
+  }, [person]);
 
   // 보기를 골랐을 때 — 첫 선택만 채점(다시 못 고친다) + 정답 발음(탭 안 동기 호출) + 그 자리에서 기록
   const choose = (choice: string) => {

@@ -30,8 +30,8 @@ export const AREA_OWNER: Readonly<Record<PersonArea, Person>> = {
   "eunwoo-english": "eunwoo",
 };
 
-/** 사람 경로가 열린 영역(P1) — 이 밖의 영역에 주인 아닌 사람이 오면 400 */
-export const PERSON_AREAS_OPEN: readonly PersonArea[] = ["ja-daily", "mom", "workout"];
+/** 사람 경로가 열린 영역(P1 셋 + P2 은우 영어 — SPEC §29-9) — 이 밖의 영역에 주인 아닌 사람이 오면 400 */
+export const PERSON_AREAS_OPEN: readonly PersonArea[] = ["ja-daily", "mom", "workout", "eunwoo-english"];
 
 export function isPerson(v: unknown): v is Person {
   return v === "appa" || v === "mama" || v === "eunwoo";
@@ -133,6 +133,14 @@ export function personPathView(person: Person): PersonView {
 export function areaHref(view: PersonView | null | undefined, path: string): string {
   if (!view || !view.prefixed) return path;
   return `/${view.person}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+/**
+ * 가족 공용 내용(은우 단어장 — 이름·단어·연결·순서·삭제)을 이 화면에서 고칠 수 있는가(SPEC §29-9 3·10). 주인 옛 경로에서만 —
+ * 사람 경로(`/{사람}/english/…`)는 공부만 한다(공용 내용을 한 사람이 바꾸면 가족 전체의 시험 기록이 흔들린다). 없으면 옛 화면 = 주인.
+ */
+export function canEditSharedContent(view: PersonView | null | undefined): boolean {
+  return !view || !view.prefixed;
 }
 
 /** 사람 경로(접두 항상) — 허브·마켓이 쓴다 */

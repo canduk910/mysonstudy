@@ -138,9 +138,13 @@ export function talkSessionHref(id: string): string {
   return `/english/talk/${encodeURIComponent(id)}`;
 }
 
-/** 주제 일러스트 주소(PIN 게이트 안 — 확장자를 붙이지 않는다) */
-export function talkImageHref(id: string): string {
-  return `/api/english/talk/images/${encodeURIComponent(id)}`;
+/**
+ * 주제 일러스트 주소(PIN 게이트 안 — 확장자를 붙이지 않는다). `person`을 주면 `?person=`(SPEC §29-9 9 — 그림 라우트가 그 대화의 사람과 대조해
+ * 다르면 404). `<img src>`라 헤더를 못 붙여 쿼리로 싣는다. 없으면 영역 주인.
+ */
+export function talkImageHref(id: string, person?: "eunwoo" | "mama" | "appa"): string {
+  const base = `/api/english/talk/images/${encodeURIComponent(id)}`;
+  return person ? `${base}?person=${person}` : base;
 }
 
 // ===========================================================================
@@ -363,13 +367,15 @@ export type TalkRenameResponse = TalkRenameSuccess | TalkFailure<"invalid_input"
 //  200 { ok:true } · 404 talk_not_found · 403 prod_guard(개발 환경에서 실데이터) · 500 delete_failed
 // ===========================================================================
 
-export type TalkDeleteResponse = { ok: true } | TalkFailure<"talk_not_found" | "prod_guard" | "delete_failed">;
+/** 400 invalid_input = 잘못된 `?person=`(lib/person-server — issues 실림, SPEC §29-9) */
+export type TalkDeleteResponse = { ok: true } | TalkFailure<"invalid_input" | "talk_not_found" | "prod_guard" | "delete_failed">;
 
 // ===========================================================================
 // GET /api/english/talk/images/[id] — 200 image/jpeg 바이트(cache-control: private) · 아래는 JSON 오류
 // ===========================================================================
 
-export type TalkImageGetErrorResponse = TalkFailure<"image_not_found" | "image_unreadable">;
+/** 400 invalid_input = 잘못된 `?person=` · 500 image_lookup_failed = 그림 주인(대화) 조회 실패(열린 채 통과하지 않는다 — Codex 리뷰 p2_1 1) */
+export type TalkImageGetErrorResponse = TalkFailure<"invalid_input" | "image_not_found" | "image_unreadable" | "image_lookup_failed">;
 
 // ===========================================================================
 // 화면 데이터 — 서버 컴포넌트가 줄여 내리는 모양(레코드 전문을 넘기지 않는다)
