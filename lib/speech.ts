@@ -17,10 +17,13 @@
  * 따라 말하기(2026-09-27, `docs/harness/toeic.md` §12-5-2)가 더한 것 — 전부 하위 호환: 큐 조각 뒤 쉼(`SpeakQueueItem.pauseAfterMs`
  * + `onPause` — 무음 WAV 조각으로 재생, 칸이 없으면 예전 경로 그대로), 범위 미리 받기(`prepareSpeech`), 무음 WAV 생성기의 길이
  * 인자(`makeSilentWav`), 말 속도 배율(`getSpeechSpeedFactor`). 잠금 화면 조작(Media Session)은 여기 두지 않는다(`lib/media-session.ts`).
+ * 단, speak·speakQueue가 이전 재생을 끊은 직후 "다른 재생기 시작" 창 신호(`notePlaybackStart` — 런타임 의존성 0인 media-session의 함수)를
+ * 쏜다 — 잠금 화면 조작권을 쥔 체인이 놓게(SPEC §15-8-3). 핸들러를 걸지는 않는다.
  */
 
 import { audioMediaType, isTtsLang, TTS_TEXT_MAX_CHARS } from "./tts-shared";
 import { setTtsFingerprintProvider, ttsCacheDelete, ttsCacheGet, ttsCachePut } from "./tts-cache";
+import { notePlaybackStart } from "./media-session";
 
 /**
  * 지문 공급자(GET /api/tts) 대기 상한. 망이 매달리면 initPromise를 함께 쓰는 **모든** 캐시 조회가 같이 매달려
@@ -1324,6 +1327,7 @@ export function speak(text: string, lang: string = TTS_LANG): void {
   const trimmed = (text ?? "").trim();
   if (!trimmed) return;
   cancelPlayback(); // 이전 것(클라우드·기기·큐) 취소 + 토큰 증가 — 활성 큐의 onEnd("stopped")는 여기서 동기로
+  notePlaybackStart(); // 잠금 화면 조작권을 쥔 체인에 "다른 재생기 시작"(§15-8-3) — 옛 큐 onEnd 뒤, 새 재생 전
   const token = playToken; // 방금 올린 최신 세대
   // 이 언어의 엔진이 device거나 클라우드를 쓸 수 없는 입력(300자 초과·화이트리스트 밖)이면 기기 음성으로 직행한다.
   if (getTtsEngine(lang) !== "cloud" || !canUseCloud(lang, trimmed)) {
@@ -1812,6 +1816,7 @@ export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers
   }
 
   cancelPlayback(); // 옛 speak/큐 정지 + 옛 큐 onEnd("stopped") 동기 호출
+  notePlaybackStart(); // §15-8-3 조작권 신호 — 핸들러는 창 이벤트로 동기(새 큐의 onItem·마이크로태스크 순서와 무관)
   const token = playToken;
   unlockPlayback(true); // 첫 await 전(iOS) — 그래서 탭 핸들러 안에서 동기로 불려야 한다
 

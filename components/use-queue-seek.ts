@@ -136,7 +136,16 @@ export function tapFrac(e: { clientX: number; clientY: number; target: EventTarg
 export function speakLineFromTap(e: { clientX: number; clientY: number; target: EventTarget | null }, text: string, lang = "ja-JP"): void {
   const t = text.trim();
   if (!t) return;
-  const frac = tapFrac(e, t, lang);
+  speakLineFrac(t, tapFrac(e, t, lang), lang);
+}
+
+/**
+ * 그 줄 합성 음성을 비율 `frac` 자리부터(0이면 `speak` 그대로). 탭이 끝난 뒤(원음 `play()` 거절 대체, §15-8-2) 부를 때는
+ * 탭 안에서 `unlockSpeechPlayback()`을 미리 불러 두어야 iOS에서 소리가 난다.
+ */
+export function speakLineFrac(text: string, frac: number, lang = "ja-JP"): void {
+  const t = text.trim();
+  if (!t) return;
   if (frac > 0) speakQueue([{ text: t, lang }], {}, { startOffsetFrac: frac, startLeadSec: WORD_SEEK_LEAD_SEC });
   else speak(t, lang);
 }

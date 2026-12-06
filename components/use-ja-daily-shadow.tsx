@@ -7,17 +7,20 @@
  * - `useJaDailyShadow(repeat)` — 한국어 1번 → 일본어 N번 큐(`buildJaDailyShadowItems` + `speakQueue`, 일본어 뒤 따라 말할 틈).
  *   대상(target)은 key·문장 목록·잠금 화면 부제. ⏸은 바인딩을 풀지 않고 그 문장에서 멈추고, ▶(이어서·잠금 화면)로 그 문장부터 잇는다.
  *   시작할 때 원음(`pauseAllMedia`)을 멈추고, 원음 ▶가 `stopSpeaking`으로 큐를 끊으면 외부 멈춤으로 보고 이어서를 남긴다.
- *   잠금 화면 조작은 `lib/media-session` 관문. 언마운트에서 큐·바인딩을 정리한다. 마운트만으로는 아무 합성도 미리 받지 않는다.
+ *   잠금 화면 조작은 `lib/media-session` 관문 — ⏯ + ±초(§15-8-3, 폭 = 화면 SeekBar 값 또는 OS seekOffset, 화면 ⏪/⏩와 같은 `seekShadow`).
+ *   조작권: 재생 중·직접 ⏸한 동안만 쥔다. 다른 재생기(원음 `<audio>`·다른 발음 큐)가 시작되면 놓고(`watchForeignPlayback`), 다시 ▶하면
+ *   다시 쥔다. 재생 상태 표시는 주인일 때만(`setMediaSessionPlaybackState(state, owner)`). 끝·⏹·언마운트에서 푼다.
+ *   마운트만으로는 아무 합성도 미리 받지 않는다.
  * - `JaDailyShadowRepeatSelect` · `JaDailyShadowControls` — 반복 수 선택과 ▶/⏸/이어서/⏹ + "따라 말해 보세요" 칩.
  */
 
 import { useEffect, useRef, useState } from "react";
 import type { JaDailyLine } from "@/lib/ja-daily-content";
 import { JA_DAILY_SHADOW_REPEATS, buildJaDailyShadowItems } from "@/lib/ja-daily-quiz";
-import { bindMediaSession, setMediaSessionPlaybackState } from "@/lib/media-session";
+import { bindMediaSession, mediaSeekSeconds, ownsMediaSession, setMediaSessionPlaybackState, watchForeignPlayback, type ForeignPlaybackWatch } from "@/lib/media-session";
 import { speakQueue, unlockSpeechPlayback } from "@/lib/speech";
 import { pauseAllMedia } from "@/components/ja-daily-media";
-import { SeekBar } from "@/components/seek-bar";
+import { SeekBar, readSeekStep } from "@/components/seek-bar";
 import { seekQueue } from "@/components/use-queue-seek";
 
 const REPEAT_KEY = "ja-daily-shadow-repeat";
@@ -66,11 +69,23 @@ export function useJaDailyShadow(repeat: number) {
   const stopRef = useRef<(() => void) | null>(null);
   const unbindRef = useRef<(() => void) | null>(null);
   const runRef = useRef(0);
+  /** 지금 반복 수 — 잠금 화면 ▶(바인딩 때 잡힌 핸들러)도 최신 값을 쓰게(Codex review 4 #6) */
+  const repeatRef = useRef(repeat);
+  repeatRef.current = repeat;
   /** ⏪/⏩(§15-7-3) — 지금 큐(대상·시작 문장·**그 큐를 만든 반복 수**·조각 수)와 지금 조각 번호(재생 중일 때만).
    *  반복 수는 재생 중에도 바꿀 수 있다 — seek가 지금 반복 수로 조각을 새로 만들면 번호가 다른 문장을 가리키거나 범위를 넘는다
    *  (Codex review 2 P2). 그래서 경계 재시작은 이 스냅샷의 반복 수로 같은 조각 배열을 다시 만든다. */
   const queueRef = useRef<{ target: JaDailyShadowTarget; from: number; repeat: number; count: number } | null>(null);
   const itemAtRef = useRef<number | null>(null);
+
+  /** 다른 재생기 감시(§15-8-3) — 마운트 동안. 자기 큐는 watch.own 안에서 건다 */
+  const watchRef = useRef<ForeignPlaybackWatch | null>(null);
+  /** 잠금 화면 상태 표시 — 지금 주인일 때만 */
+  const showState = (st: "none" | "paused" | "playing") => setMediaSessionPlaybackState(st, unbindRef.current);
+  function releaseLock() {
+    unbindRef.current?.();
+    unbindRef.current = null;
+  }
 
   function stopShadow(unbind: boolean) {
     runRef.current += 1;
@@ -84,21 +99,62 @@ export function useJaDailyShadow(repeat: number) {
     }
   }
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // 다른 재생기가 시작되면 조작권을 놓는다(§15-8-3). 다른 발음 큐는 이미 우리 큐를 끊었다(onEnd → 일시정지로 남김).
+    // 원음 <audio>가 재생 중인 따라 말하기와 겹치면 여기서 멈춘다(화면은 "이어서"로 남는다).
+    const watch = watchForeignPlayback((kind) => {
+      const s = shadowRef.current;
+      if (!s) return;
+      releaseLock();
+      if (kind === "media" && s.state === "playing") {
+        stopShadow(false);
+        setShadow((cur) => (cur ? { ...cur, state: "paused", cue: false } : cur));
+      }
+    });
+    watchRef.current = watch;
+    return () => {
+      watch.stop();
+      watchRef.current = null;
       runRef.current += 1;
       stopRef.current?.();
       stopRef.current = null;
       unbindRef.current?.();
       unbindRef.current = null;
-    },
-    [],
-  );
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** 잠금 화면 바인딩(⏯ + ±초). 앞 바인딩은 푼다 */
+  function bindFor(target: JaDailyShadowTarget) {
+    unbindRef.current?.();
+    unbindRef.current = bindMediaSession({
+      title: "따라 말하기",
+      artist: target.artist,
+      actions: {
+        pause: () => {
+          if (shadowRef.current?.state !== "playing") return;
+          stopShadow(false);
+          setShadow((s) => (s ? { ...s, state: "paused", cue: false } : s));
+          showState("paused");
+        },
+        play: () => {
+          const s = shadowRef.current;
+          if (!s || s.state === "playing") return;
+          // 원음 <audio>가 그사이 재생 중이면 겹치지 않게 먼저 멈춘다(화면 ▶와 같은 규칙)
+          pauseAllMedia();
+          playFrom(target, s.line);
+        },
+        // ±초(§15-8-3) — 화면 ⏪/⏩와 같은 함수. 폭은 누른 시점의 화면 값(OS가 seekOffset을 주면 그 값). 일시정지 중이면 무시(화면과 같다)
+        seekbackward: (d) => seekShadow(-mediaSeekSeconds(d, readSeekStep())),
+        seekforward: (d) => seekShadow(mediaSeekSeconds(d, readSeekStep())),
+      },
+    });
+  }
 
   /** 큐 시작 — ▶ 탭(동기) 또는 잠금 화면 ▶에서. `item`(§15-7 ⏪/⏩ 경계): 그 문장부터 만든 조각 중 몇 번째부터.
    *  `rep`: 조각을 만들 반복 수(기본 = 지금 선택값, ⏪/⏩ 경계 재시작은 옛 큐의 값). 범위 검사는 옛 큐를 끊기 **전에** 한다
    *  — 밖이면 아무것도 안 건드린다("재생 중"인데 무음이 되지 않게). */
-  function playFrom(target: JaDailyShadowTarget, from: number, item = 0, rep: number = repeat) {
+  function playFrom(target: JaDailyShadowTarget, from: number, item = 0, rep: number = repeatRef.current) {
     const items = buildJaDailyShadowItems(target.lines, rep, from);
     if (items.length === 0 || item < 0 || item >= items.length) return;
     const run = ++runRef.current;
@@ -106,8 +162,11 @@ export function useJaDailyShadow(repeat: number) {
     itemAtRef.current = null;
     queueRef.current = { target, from, repeat: rep, count: items.length };
     setShadow({ key: target.key, line: items[item].line, state: "playing", cue: false });
-    setMediaSessionPlaybackState("playing");
-    stopRef.current = speakQueue(
+    // 조작권을 놓았던 뒤(다른 재생기) 다시 시작하면 다시 쥔다
+    if (!ownsMediaSession(unbindRef.current)) bindFor(target);
+    showState("playing");
+    const watch = watchRef.current;
+    const start = () => speakQueue(
       items.map(({ text, lang, pauseAfterMs }) => (pauseAfterMs ? { text, lang, pauseAfterMs } : { text, lang })),
       {
         onItem: (i) => {
@@ -124,23 +183,24 @@ export function useJaDailyShadow(repeat: number) {
           stopRef.current = null;
           itemAtRef.current = null;
           if (reason === "done") {
-            unbindRef.current?.();
-            unbindRef.current = null;
+            releaseLock();
             setShadow(null);
           } else {
-            // 외부 멈춤(잠금 화면 ⏸·다른 소리) — 그 문장에서 이어 들을 수 있게 남긴다
+            // 외부 멈춤(다른 소리·OS 끼어듦) — 그 문장에서 이어 들을 수 있게 남긴다. 다른 재생기면 감시자가 조작권을 놓는다
             setShadow((s) => (s ? { ...s, state: "paused", cue: false } : s));
-            setMediaSessionPlaybackState("paused");
+            showState("paused");
           }
         },
       },
       { startIndex: item },
     );
+    // 자기 큐 시작은 "다른 재생기"로 세지 않는다
+    stopRef.current = watch ? watch.own(start) : start();
   }
 
   /**
    * ⏪/⏩(§15-7-3) — 따라 말하기가 **재생 중**일 때만. 조각 안이면 그 자리에서, 경계·쉼·기기 음성이면 앞/뒤 조각부터 다시 건다
-   * (탭 핸들러 안에서 동기로). 마지막 조각에서 ⏩면 완주와 같게(바인딩 풀기). 잠금 화면에는 걸지 않는다(⏮/⏭·⏸ 보존).
+   * (탭 핸들러 안에서 동기로). 마지막 조각에서 ⏩면 완주와 같게(바인딩 풀기). 잠금 화면 ±초도 이 함수다(§15-8-3).
    */
   function seekShadow(deltaSec: number) {
     const q = queueRef.current;
@@ -154,36 +214,19 @@ export function useJaDailyShadow(repeat: number) {
   }
 
   function startShadow(target: JaDailyShadowTarget, from = 0) {
+    // 읽을 조각이 없으면(빈 트랙) 잠금 화면도 잡지 않는다(Codex review 4 #5)
+    if (buildJaDailyShadowItems(target.lines, repeatRef.current, from).length === 0) return;
     pauseAllMedia();
     unlockSpeechPlayback();
-    unbindRef.current?.();
-    unbindRef.current = bindMediaSession({
-      title: "따라 말하기",
-      artist: target.artist,
-      actions: {
-        pause: () => {
-          if (shadowRef.current?.state !== "playing") return;
-          stopShadow(false);
-          setShadow((s) => (s ? { ...s, state: "paused", cue: false } : s));
-          setMediaSessionPlaybackState("paused");
-        },
-        play: () => {
-          const s = shadowRef.current;
-          if (!s || s.state === "playing") return;
-          // 원음 <audio>가 그사이 재생 중이면 겹치지 않게 먼저 멈춘다(화면 ▶와 같은 규칙)
-          pauseAllMedia();
-          playFrom(target, s.line);
-        },
-      },
-    });
+    bindFor(target);
     playFrom(target, from);
   }
 
-  /** 화면 ⏸ — 바인딩은 남기고 그 문장에서 멈춘다 */
+  /** 화면 ⏸ — 바인딩은 남기고(직접 ⏸ = 조작권 유지) 그 문장에서 멈춘다 */
   function pauseShadow() {
     stopShadow(false);
     setShadow((s) => (s ? { ...s, state: "paused", cue: false } : s));
-    setMediaSessionPlaybackState("paused");
+    showState("paused");
   }
 
   return { shadow, shadowRef, startShadow, pauseShadow, stopShadow, seekShadow };

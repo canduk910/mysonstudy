@@ -2254,6 +2254,133 @@ async function main(): Promise<void> {
     }
     add("잠금화면", "M4 Media Session 미지원 → isMediaSessionSupported false·걸기/풀기/상태 모두 예외 없이 no-op", !m4Threw && supported === false, `예외=${m4Threw} 지원=${supported}`);
 
+    // ── §15-8-3(2026-12-07) 따라 말하기 잠금 화면 ±초 · 조작권 ──
+    Object.defineProperty(globalThis, "navigator", { configurable: true, writable: true, value: { mediaSession: fakeMs } });
+    // M5 ±초 두 동작이 ACTIONS에 든다 — 걸면 핸들러가 OS details(seekOffset)를 받고, 풀면 둘 다 null(토익·운동 화면에 남지 않는다).
+    const seekGot: string[] = [];
+    const unSeek = msMod.bindMediaSession({
+      title: "Shadow seek",
+      actions: {
+        seekbackward: (d) => seekGot.push(`b:${msMod.mediaSeekSeconds(d, 5)}`),
+        seekforward: (d) => seekGot.push(`f:${msMod.mediaSeekSeconds(d, 5)}`),
+      },
+    });
+    const seekBound = typeof handlers.get("seekbackward") === "function" && typeof handlers.get("seekforward") === "function";
+    handlers.get("seekbackward")?.({ action: "seekbackward", seekOffset: 15 });
+    handlers.get("seekforward")?.({ action: "seekforward" });
+    handlers.get("seekforward")?.({ action: "seekforward", seekOffset: -3 });
+    unSeek();
+    const seekCleared = handlers.get("seekbackward") === null && handlers.get("seekforward") === null;
+    // 다른 플레이어(토익 템플릿처럼 ±초를 안 거는 바인딩)로 넘어가면 앞 바인딩의 ±초가 남지 않는다
+    msMod.bindMediaSession({ title: "S", actions: { seekforward: () => seekGot.push("stale") } });
+    const unT = msMod.bindMediaSession({ title: "T", actions: { nexttrack: () => {} } });
+    const noStale = handlers.get("seekforward") === null && handlers.get("seekbackward") === null;
+    unT();
+    add(
+      "잠금화면",
+      "M5 seekbackward/seekforward가 ACTIONS에 든다 — 걸기·OS seekOffset 전달(양의 유한값만, 아니면 화면 폭 5)·풀기/다음 바인딩에서 둘 다 null",
+      msMod.MEDIA_SESSION_ACTIONS.includes("seekbackward") && msMod.MEDIA_SESSION_ACTIONS.includes("seekforward") && seekBound && JSON.stringify(seekGot) === '["b:15","f:5","f:5"]' && seekCleared && noStale,
+      `걸림=${seekBound} 받음=${seekGot.join(",")} 풀림=${seekCleared} 남음없음=${noStale}`,
+    );
+
+    // M6 mediaSeekSeconds — 0·음수·NaN·Infinity·없음 → 화면 폭, 양수 → 그 값.
+    const ms6 = [msMod.mediaSeekSeconds({ seekOffset: 0 }, 7), msMod.mediaSeekSeconds({ seekOffset: Number.NaN }, 7), msMod.mediaSeekSeconds({ seekOffset: Infinity }, 7), msMod.mediaSeekSeconds(undefined, 7), msMod.mediaSeekSeconds({ seekOffset: 2.5 }, 7)];
+    add("잠금화면", "M6 mediaSeekSeconds — 0·NaN·Infinity·없음은 누른 시점의 화면 폭, 양의 유한값은 OS 값", JSON.stringify(ms6) === "[7,7,7,7,2.5]", JSON.stringify(ms6));
+
+    // M7 조작권 — owner를 넘긴 상태 표시는 그 바인딩이 주인일 때만, 넘기지 않은 옛 호출은 늘 쓴다. 뒤 바인딩이 걸리면 앞 주인은 못 바꾼다.
+    const unO = msMod.bindMediaSession({ title: "O", actions: { play: () => {} } });
+    msMod.setMediaSessionPlaybackState("playing", unO);
+    const ownerWrote = fakeMs.playbackState === "playing" && msMod.ownsMediaSession(unO);
+    const unP = msMod.bindMediaSession({ title: "P", actions: { play: () => {} } });
+    msMod.setMediaSessionPlaybackState("paused", unP);
+    msMod.setMediaSessionPlaybackState("none", unO); // 놓친 주인 — 쓰지 않는다
+    const staleBlocked = fakeMs.playbackState === "paused" && !msMod.ownsMediaSession(unO) && msMod.ownsMediaSession(unP);
+    msMod.setMediaSessionPlaybackState("playing", null); // 주인 없음(조작권을 놓은 체인)
+    const nullBlocked = fakeMs.playbackState === "paused";
+    msMod.setMediaSessionPlaybackState("playing"); // 옛 호출(토익·운동)
+    const legacyWrites = fakeMs.playbackState === "playing";
+    unP();
+    add(
+      "잠금화면",
+      "M7 조작권 — setMediaSessionPlaybackState(state, owner)는 지금 주인일 때만 · 놓친 주인·null은 무시 · owner 없는 옛 호출은 그대로 · ownsMediaSession",
+      ownerWrote && staleBlocked && nullBlocked && legacyWrites && !msMod.ownsMediaSession(unP) && !msMod.ownsMediaSession(null),
+      `주인=${ownerWrote} 낡은주인막힘=${staleBlocked} null막힘=${nullBlocked} 옛호출=${legacyWrites}`,
+    );
+
+    // M8 다른 재생기 감시 — 발음 큐·단발 시작(speech.ts가 이전 재생을 끊은 직후 쏜다) = "speech", 문서 안 <audio> play = "media",
+    //    자기 시작(own 안)·자기 요소는 세지 않는다 · stop 뒤에는 조용. 옛 큐의 onEnd가 신호보다 먼저 온다(끊긴 체인이 먼저 일시정지로 남는다).
+    {
+      const hadDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+      const doc = new EventTarget();
+      Object.defineProperty(globalThis, "document", { configurable: true, writable: true, value: doc });
+      const seen: string[] = [];
+      const ownEl = new EventTarget();
+      const w = msMod.watchForeignPlayback((k) => seen.push(k), (t) => t === ownEl);
+      const order: string[] = [];
+      const orderListener = () => order.push("signal");
+      globalThis.addEventListener(msMod.PLAYBACK_START_EVENT, orderListener);
+      env.silentScale = 0.02;
+      w.own(() => sp.speakQueue([en("Own chain.", 200)], { onEnd: (r) => order.push(`own-end:${r}`) }));
+      const afterOwn = seen.length;
+      const orderBefore = order.slice(); // 자기 큐 시작 신호만(옛 큐 없음)
+      sp.speak("Someone else.");
+      const afterSpeak = seen.slice();
+      const orderAfterSpeak = order.slice(); // 바로 여기서 고정 — 뒤 호출의 신호가 섞이지 않게(Codex review 4 #7)
+      doc.dispatchEvent(Object.assign(new Event("play"), {}));
+      const evOwn = new Event("play");
+      ownEl.dispatchEvent(evOwn); // 문서 밖 자기 요소 — 문서로 올라오지 않는다
+      // 자기 요소가 문서 안에서 쏜 것처럼(target 지정) — isOwnElement가 거른다
+      const fakeOwnPlay = new Event("play");
+      Object.defineProperty(fakeOwnPlay, "target", { value: ownEl });
+      doc.dispatchEvent(fakeOwnPlay);
+      const afterMedia = seen.slice();
+      w.stop();
+      sp.speak("After stop.");
+      doc.dispatchEvent(new Event("play"));
+      const afterStop = seen.slice();
+      sp.stopSpeaking();
+      globalThis.removeEventListener(msMod.PLAYBACK_START_EVENT, orderListener);
+      await settle(sp);
+      if (hadDoc) Object.defineProperty(globalThis, "document", hadDoc);
+      else delete (globalThis as unknown as Record<string, unknown>).document;
+      add(
+        "잠금화면",
+        "M8 watchForeignPlayback — 자기 큐(own) 0 · 다른 speak = speech · 문서 play = media · 자기 요소 무시 · stop 뒤 조용 · 끊긴 큐 onEnd가 신호보다 먼저",
+        afterOwn === 0 && JSON.stringify(afterSpeak) === '["speech"]' && JSON.stringify(afterMedia) === '["speech","media"]' && JSON.stringify(afterStop) === '["speech","media"]' && JSON.stringify(orderBefore) === '["signal"]' && JSON.stringify(orderAfterSpeak) === '["signal","own-end:stopped","signal"]',
+        `own뒤=${afterOwn} speak뒤=${afterSpeak.join(",")} media뒤=${afterMedia.join(",")} stop뒤=${afterStop.join(",")} 순서(첫 speak 직후)=${orderAfterSpeak.join(",")}`,
+      );
+    }
+
+    // M9 배선(정적) — 잠금 화면 ±초는 ⏮/⏭ 없는 따라 말하기 체인 둘(매일 영어회화 ③·오늘의 일본어)만, 화면 ⏪/⏩와 같은 함수.
+    //    토익 템플릿(⏮/⏭)·운동은 ±초를 걸지 않는다. 두 체인은 상태 표시를 주인일 때만, 다른 재생기면 조작권을 놓는다.
+    {
+      const { readFileSync } = await import("node:fs");
+      const strip = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+      const rd = (rel: string) => strip(readFileSync(new URL(rel, import.meta.url), "utf-8"));
+      const en = rd("../components/use-en-talk-shadow.tsx");
+      const ja = rd("../components/use-ja-daily-shadow.tsx");
+      const tt = rd("../components/toeic-template-view.tsx");
+      const wk = rd("../lib/workout-lockscreen.ts");
+      const sp2 = rd("../lib/speech.ts");
+      const chain = (src: string, fn: string) =>
+        new RegExp(`seekbackward: \\(d\\) => ${fn}\\(-mediaSeekSeconds\\(d, readSeekStep\\(\\)\\)\\)`).test(src) &&
+        new RegExp(`seekforward: \\(d\\) => ${fn}\\(mediaSeekSeconds\\(d, readSeekStep\\(\\)\\)\\)`).test(src) &&
+        /watchForeignPlayback\(/.test(src) &&
+        /if \(!ownsMediaSession\(unbindRef\.current\)\) bind\w+\(/.test(src) &&
+        /setMediaSessionPlaybackState\(st, unbindRef\.current\)/.test(src) &&
+        !/setMediaSessionPlaybackState\("/.test(src);
+      const enOk = chain(en, "seek") && /speakOne\([^;]*own\)/.test(en);
+      const jaOk = chain(ja, "seekShadow") && /watch\.own\(start\)/.test(ja);
+      const noSeekElsewhere = !/seekbackward|seekforward/.test(tt) && !/seekbackward|seekforward/.test(wk);
+      const speechSignals = (sp2.match(/cancelPlayback\(\);[^\n]*\n\s*notePlaybackStart\(\);/g) ?? []).length === 2;
+      add(
+        "잠금화면",
+        "M9 배선 — ±초는 영어회화 ③·오늘의 일본어 따라 말하기만(화면 ⏪/⏩와 같은 함수·폭 rec-seek-step·OS seekOffset) · 토익 템플릿/운동은 없음 · 상태 표시 주인만 · 다른 재생기 감시 · speak/speakQueue가 끊은 직후 신호",
+        enOk && jaOk && noSeekElsewhere && speechSignals,
+        `en=${enOk} ja=${jaOk} 다른곳없음=${noSeekElsewhere} 신호=${speechSignals}`,
+      );
+    }
+
     if (navDesc) Object.defineProperty(globalThis, "navigator", navDesc);
     else delete g.navigator;
     delete g.MediaMetadata;

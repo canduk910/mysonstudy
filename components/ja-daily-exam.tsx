@@ -15,15 +15,16 @@
  *   86회 "오답 다시 풀기"가 이 답들을 그대로 쓴다).
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import JaRuby from "@/components/ja-ruby";
 import { JaDailyAudio, pauseAllMedia } from "@/components/ja-daily-media";
 import { JaDailyShadowControls, JaDailyShadowRepeatSelect, useJaDailyShadow, useJaDailyShadowRepeat } from "@/components/use-ja-daily-shadow";
 import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import type { JaDailyExamView, JaDailyMockItemView, JaDailyMockScore } from "@/lib/ja-daily-contract";
-import type { JaDailyListeningItem, JaDailyTipDrill } from "@/lib/ja-daily-content";
+import type { JaDailyListeningItem, JaDailyMockScriptLine, JaDailyTipDrill } from "@/lib/ja-daily-content";
 import { JA_DAILY_SECTION_KO, flattenJaDailyTipDrills, splitJaDailyUnderline, stripJaDailyUnderline } from "@/lib/ja-daily-quiz";
-import { speakLineFromTap } from "@/components/use-queue-seek";
+import { speakLineFrac, speakLineFromTap, tapFrac } from "@/components/use-queue-seek";
+import { useJaDailyLineAudio, type JaDailyLineAudio } from "@/components/use-ja-daily-line-audio";
 
 export type JaDailyExamAnswer = { itemId: string; choice: number | null; correct: boolean | null };
 type Urls = Record<string, string | null>;
@@ -43,6 +44,50 @@ function Marked({ text, className }: { text: string; className?: string }) {
         ),
       )}
     </span>
+  );
+}
+
+/**
+ * 청해·모의 대본 줄(§15-8-2) — 공개된 뒤에만 그린다(공개 시점은 부르는 쪽 규칙 그대로). 줄 탭 = 그 줄 원음 시각으로 이동 + 재생
+ * (단어 탭 = 줄 안 글자 비율 − 0.3초), 시각이 없거나 원음 범위를 넘거나 원음이 없으면 **그 줄만 합성 단발**(합성 이어 듣기 큐는
+ * 상황·질문·보기 조각이 섞여 줄 번호와 다르다). 원음 재생 중에는 지금 위치가 든 줄을 강조한다.
+ */
+function ScriptLines({ lines, audio, withKo }: { lines: readonly { speaker: string | null; ja: string; ko?: string }[]; audio: JaDailyLineAudio; withKo: boolean }) {
+  return (
+    <ol className="flex flex-col gap-1">
+      {lines.map((l, i) => {
+        const hi = audio.activeLine === i;
+        return (
+          <li key={i}>
+            <button
+              type="button"
+              className={`t-caption w-full rounded-[var(--radius-box)] border px-2 py-1 text-left ${hi ? "border-accent bg-accent-soft" : "border-transparent"}`}
+              data-testid="ja-daily-script-line"
+              aria-current={hi ? "true" : undefined}
+              onClick={(e) => {
+                const frac = tapFrac(e, l.ja, "ja-JP");
+                // 원음 play() 거절·메타데이터 뒤 범위 밖이면 그 줄만 합성 단발로 대신(요청 번호로 낡은 대체는 막는다)
+                if (
+                  audio.seekLine(i, frac, () => {
+                    pauseAllMedia();
+                    speakLineFrac(l.ja, frac);
+                  })
+                )
+                  return;
+                pauseAllMedia();
+                speakLineFromTap(e, l.ja);
+              }}
+            >
+              {l.speaker ? <span className="text-ink-3">{l.speaker} </span> : null}
+              <span lang="ja" className="text-ink" data-tap-text>
+                {l.ja}
+              </span>
+              {withKo && l.ko ? <span className="block text-ink-2">{l.ko}</span> : null}
+            </button>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -72,6 +117,7 @@ function LitemCard({ item, url, onAnswer, label }: { item: JaDailyListeningItem;
   const [revealed, setRevealed] = useState(false);
   const withChoices = item.choices !== null && item.choices.length > 0 && item.answer !== null;
   const done = withChoices ? picked !== null : revealed;
+  const lineAudio = useJaDailyLineAudio(item.script);
   return (
     <section className="u-card p-4" data-testid="ja-daily-litem">
       <p className="t-caption text-ink-3">
@@ -88,7 +134,7 @@ function LitemCard({ item, url, onAnswer, label }: { item: JaDailyListeningItem;
         </p>
       ) : null}
       <div className="mt-3">
-        <JaDailyAudio url={url} fallback={litemFallback(item)} />
+        <JaDailyAudio url={url} fallback={litemFallback(item)} onAudioElement={lineAudio.onAudioElement} />
       </div>
 
       {withChoices ? (
@@ -137,19 +183,7 @@ function LitemCard({ item, url, onAnswer, label }: { item: JaDailyListeningItem;
       {done ? (
         <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
           {item.answerKo ? <p className="t-body font-bold">정답: {item.answerKo}</p> : null}
-          {item.script.length > 0 ? (
-            <ol className="flex flex-col gap-1">
-              {item.script.map((l, i) => (
-                <li key={i} className="t-caption">
-                  {l.speaker ? <span className="text-ink-3">{l.speaker} </span> : null}
-                  <span lang="ja" className="text-ink">
-                    {l.ja}
-                  </span>
-                  <span className="block text-ink-2">{l.ko}</span>
-                </li>
-              ))}
-            </ol>
-          ) : null}
+          {item.script.length > 0 ? <ScriptLines lines={item.script} audio={lineAudio} withKo /> : null}
           {item.explanationKo ? <p className="t-caption text-ink-2">💡 {item.explanationKo}</p> : null}
         </div>
       ) : null}
@@ -172,7 +206,20 @@ function mockFallback(v: JaDailyMockItemView): string[] {
 }
 
 /** 문항 머리(섹션·지시문·지문·문제 문장·원음) — 연습·실전·오답 보기 공용 */
-function MockHead({ v, url, showPassage, revealScript }: { v: JaDailyMockItemView; url: string | null | undefined; showPassage: boolean; revealScript: boolean }) {
+function MockHead({
+  v,
+  url,
+  showPassage,
+  revealScript,
+  onAudioElement,
+}: {
+  v: JaDailyMockItemView;
+  url: string | null | undefined;
+  showPassage: boolean;
+  revealScript: boolean;
+  /** 대본 줄 탭이 이 원음으로 옮길 때(공개된 카드만 — §15-8-2) */
+  onAudioElement?: (el: HTMLAudioElement | null) => void;
+}) {
   const it = v.item;
   const [ko, setKo] = useState(false);
   return (
@@ -201,7 +248,7 @@ function MockHead({ v, url, showPassage, revealScript }: { v: JaDailyMockItemVie
       ) : null}
       {it.audioKey ? (
         <div className="mt-3">
-          <JaDailyAudio url={url} fallback={mockFallback(v)} />
+          <JaDailyAudio url={url} fallback={mockFallback(v)} onAudioElement={onAudioElement} />
         </div>
       ) : null}
       {it.introJa ? <Marked text={it.introJa} className="t-body mt-2 block" /> : null}
@@ -212,23 +259,14 @@ function MockHead({ v, url, showPassage, revealScript }: { v: JaDailyMockItemVie
   );
 }
 
-function MockExplain({ v }: { v: JaDailyMockItemView }) {
+function MockExplain({ v, audio }: { v: JaDailyMockItemView; audio: JaDailyLineAudio }) {
   const it = v.item;
   return (
     <div className="mt-3 flex flex-col gap-2 border-t border-line pt-3">
       <p className="t-body font-bold">
         정답: {CIRCLED[it.answer - 1] ?? it.answer} <span lang="ja">{stripJaDailyUnderline(it.choices[it.answer - 1] ?? "")}</span>
       </p>
-      {it.script && it.script.length > 0 ? (
-        <ol className="flex flex-col gap-1">
-          {it.script.map((l, i) => (
-            <li key={i} className="t-caption" lang="ja">
-              {l.speaker ? <span className="text-ink-3">{l.speaker} </span> : null}
-              {l.ja}
-            </li>
-          ))}
-        </ol>
-      ) : null}
+      {it.script && it.script.length > 0 ? <ScriptLines lines={it.script} audio={audio} withKo={false} /> : null}
       {it.translationKo ? <p className="t-caption whitespace-pre-wrap text-ink-2">해석: {it.translationKo}</p> : null}
       {it.explanationKo ? <p className="t-caption whitespace-pre-wrap text-ink-2">💡 {it.explanationKo}</p> : null}
     </div>
@@ -267,9 +305,10 @@ function MockChoices({ v, picked, answered, onPick }: { v: JaDailyMockItemView; 
 function MockPracticeCard({ v, url, showPassage, onAnswer }: { v: JaDailyMockItemView; url: string | null | undefined; showPassage: boolean; onAnswer: (a: JaDailyExamAnswer) => void }) {
   const [picked, setPicked] = useState<number | null>(null);
   const answered = picked !== null;
+  const lineAudio = useJaDailyLineAudio(v.item.script ?? NO_SCRIPT);
   return (
     <section className="u-card p-4" data-testid="ja-daily-mock-item">
-      <MockHead v={v} url={url} showPassage={showPassage} revealScript={answered} />
+      <MockHead v={v} url={url} showPassage={showPassage} revealScript={answered} onAudioElement={lineAudio.onAudioElement} />
       <MockChoices
         v={v}
         picked={picked}
@@ -283,8 +322,37 @@ function MockPracticeCard({ v, url, showPassage, onAnswer }: { v: JaDailyMockIte
               }
         }
       />
-      {answered ? <MockExplain v={v} /> : null}
+      {answered ? <MockExplain v={v} audio={lineAudio} /> : null}
     </section>
+  );
+}
+
+const NO_SCRIPT: readonly JaDailyMockScriptLine[] = [];
+
+/** 정답이 공개된 모의 문항(실전 섹션이 끝난 뒤·채점표 오답 보기) — 대본 줄이 자기 원음으로 옮긴다 */
+function MockRevealCard({
+  v,
+  url,
+  picked,
+  showPassage,
+  summary,
+  summaryClassName = "",
+}: {
+  v: JaDailyMockItemView;
+  url: string | null | undefined;
+  picked: number | null;
+  showPassage: boolean;
+  summary: ReactNode;
+  summaryClassName?: string;
+}) {
+  const lineAudio = useJaDailyLineAudio(v.item.script ?? NO_SCRIPT);
+  return (
+    <details className="u-card p-4">
+      <summary className={`cursor-pointer ${summaryClassName}`}>{summary}</summary>
+      <MockHead v={v} url={url} showPassage={showPassage} revealScript onAudioElement={lineAudio.onAudioElement} />
+      <MockChoices v={v} picked={picked} answered onPick={null} />
+      <MockExplain v={v} audio={lineAudio} />
+    </details>
   );
 }
 
@@ -312,15 +380,19 @@ function MockSectionRun({ items, urls, onDone }: { items: JaDailyMockItemView[];
           const c = choices[v.item.id] ?? null;
           const ok = c === v.item.answer;
           return (
-            <details key={v.item.id} className="u-card p-4">
-              <summary className="cursor-pointer">
-                <span className={ok ? "text-accent-ink" : "text-danger"}>{ok ? "✓" : c === null ? "–" : "✗"}</span> {JA_DAILY_SECTION_KO[v.section]} 문제 {v.mondai} · {v.item.no}번
-                {c !== null ? ` · 내 답 ${CIRCLED[c - 1] ?? c}` : " · 안 풂"}
-              </summary>
-              <MockHead v={v} url={urls[v.item.audioKey ?? ""]} showPassage={false} revealScript />
-              <MockChoices v={v} picked={c} answered onPick={null} />
-              <MockExplain v={v} />
-            </details>
+            <MockRevealCard
+              key={v.item.id}
+              v={v}
+              url={urls[v.item.audioKey ?? ""]}
+              picked={c}
+              showPassage={false}
+              summary={
+                <>
+                  <span className={ok ? "text-accent-ink" : "text-danger"}>{ok ? "✓" : c === null ? "–" : "✗"}</span> {JA_DAILY_SECTION_KO[v.section]} 문제 {v.mondai} · {v.item.no}번
+                  {c !== null ? ` · 내 답 ${CIRCLED[c - 1] ?? c}` : " · 안 풂"}
+                </>
+              }
+            />
           );
         })}
         <button
@@ -585,14 +657,19 @@ export default function JaDailyExam({ view, urls, onDone }: { view: JaDailyExamV
             <>
               <p className="t-section-title">틀린·안 푼 문항 보기</p>
               {view.items.map((v) => (
-                <details key={v.item.id} className="u-card p-4">
-                  <summary className="cursor-pointer t-caption">
-                    {JA_DAILY_SECTION_KO[v.section]} 문제 {v.mondai} · {v.item.no}번
-                  </summary>
-                  <MockHead v={v} url={urls[v.item.audioKey ?? ""]} showPassage revealScript />
-                  <MockChoices v={v} picked={null} answered onPick={null} />
-                  <MockExplain v={v} />
-                </details>
+                <MockRevealCard
+                  key={v.item.id}
+                  v={v}
+                  url={urls[v.item.audioKey ?? ""]}
+                  picked={null}
+                  showPassage
+                  summaryClassName="t-caption"
+                  summary={
+                    <>
+                      {JA_DAILY_SECTION_KO[v.section]} 문제 {v.mondai} · {v.item.no}번
+                    </>
+                  }
+                />
               ))}
             </>
           ) : null}

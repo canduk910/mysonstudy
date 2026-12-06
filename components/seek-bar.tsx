@@ -18,6 +18,11 @@ const SEEK_STEP_EVENT = "rec-seek-step-change";
 /** 이번 페이지에서 고른 폭 — localStorage가 막혀도(사생활 보호 모드 등) 재생기끼리 이 값으로 맞춘다 */
 let memStep: number | null = null;
 
+/** 지금 폭(초) — 잠금 화면 ±초가 **누른 시점에** 읽는다(§15-8-3, 바인딩 때 잡아 두지 않는다) */
+export function readSeekStep(): number {
+  return readStep();
+}
+
 function readStep(): number {
   if (memStep !== null) return memStep;
   try {

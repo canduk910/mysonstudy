@@ -13,9 +13,12 @@ import {
   isUnderlineMarkupValid,
   jaDailyImportFileSchema,
   splitJaDailyFile,
+  jaDailyTimingIssue,
+  JA_DAILY_LINE_MS_MAX,
   type JaDailyImportFile,
   type JaDailyLesson,
 } from "../lib/ja-daily-content";
+import { JA_DAILY_DURATION_SLACK_MS, jaDailyLineAt, jaDailyLineHasTiming, jaDailyLineSeekMs, jaDailyLineSpan, jaDailyTapFrac, jaTokenStartChar } from "../lib/ja-daily-line-seek";
 import {
   JA_DAILY_CLOSE_ACCURACY,
   JA_DAILY_PASS_ACCURACY,
@@ -226,6 +229,113 @@ const toRecords = (f: JaDailyImportFile): JaDailyContentRecord[] => decideJaDail
   add(A, "문서 id = {kind}:{contentId}", first.writes.every((w) => w.id === `${w.kind}:${w.contentId}`));
   const idx = toJaDailyContentIndex([...first.writes].reverse());
   add(A, "색인 — 읽기 순서와 무관하게 같은 색인", JSON.stringify(idx) === JSON.stringify(toJaDailyContentIndex(first.writes)));
+}
+
+// ---------------------------------------------------------------------------
+// 2-1) 줄 시각 startMs/endMs(SPEC §15-8-1, 2026-12-07) — 지어낸 픽스처만(교재 문장 없음)
+// ---------------------------------------------------------------------------
+{
+  const A = "줄 시각";
+  type Timed = { startMs?: number; endMs?: number };
+  const parse = (f: JaDailyImportFile) => jaDailyImportFileSchema.safeParse(f);
+  const withTimes = (fn: (f: JaDailyImportFile) => void) => {
+    const f = structuredClone(FILE);
+    fn(f);
+    return f;
+  };
+  // 회화 줄(s1-l01 첫 트랙 첫 줄 — 1회차 회화 칸) · 청해 훈련 대본 · 모의 청해 대본(부모 audioKey 있음)
+  const timed = withTimes((f) => {
+    Object.assign(f.lessons[0].tracks[0].lines[0], { startMs: 1200, endMs: 3400 });
+    Object.assign(f.listening.items[0].script[0], { startMs: 0, endMs: 2500 });
+    f.mocks[0].sections[4].items[0].script = [{ speaker: "男", ja: "山へ行きます。", startMs: 500, endMs: 2100 } as never];
+  });
+  const pt = parse(timed);
+  add(A, "옛 파일(시각 칸 없음) 그대로 통과", parsedFile.success);
+  add(A, "세 대본(회화 줄·청해 훈련 script·모의 청해 script)에 시각을 더한 파일 통과", pt.success, pt.success ? "" : JSON.stringify(pt.error.issues.slice(0, 3)));
+  const rejects = (fn: (l: Timed & Record<string, unknown>) => void, where: "kaiwa" | "litem" | "mock" = "kaiwa") => {
+    const f = withTimes((g) => {
+      const l: Timed & Record<string, unknown> =
+        where === "kaiwa"
+          ? (g.lessons[0].tracks[0].lines[0] as never)
+          : where === "litem"
+            ? (g.listening.items[0].script[0] as never)
+            : ((g.mocks[0].sections[4].items[0].script = [{ speaker: null, ja: "川です。" }]), g.mocks[0].sections[4].items[0].script[0] as never);
+      fn(l);
+    });
+    return !parse(f).success;
+  };
+  for (const where of ["kaiwa", "litem", "mock"] as const) {
+    add(
+      A,
+      `거부(${where}) — startMs만·endMs만·거꾸로·같은 값·소수·음수·null·문자열`,
+      rejects((l) => (l.startMs = 100), where) &&
+        rejects((l) => (l.endMs = 100), where) &&
+        rejects((l) => Object.assign(l, { startMs: 900, endMs: 400 }), where) &&
+        rejects((l) => Object.assign(l, { startMs: 400, endMs: 400 }), where) &&
+        rejects((l) => Object.assign(l, { startMs: 10.5, endMs: 400 }), where) &&
+        rejects((l) => Object.assign(l, { startMs: -1, endMs: 400 }), where) &&
+        rejects((l) => Object.assign(l, { startMs: null, endMs: 400 }), where) &&
+        rejects((l) => Object.assign(l, { startMs: "0", endMs: 400 }), where),
+    );
+  }
+  add(A, `상한 — 트랙 4시간(${JA_DAILY_LINE_MS_MAX}ms) 넘는 시각 거부`, rejects((l) => Object.assign(l, { startMs: 0, endMs: JA_DAILY_LINE_MS_MAX + 1 })) && !rejects((l) => Object.assign(l, { startMs: 0, endMs: JA_DAILY_LINE_MS_MAX })));
+  {
+    const f = withTimes((g) => {
+      const it = g.mocks[0].sections[0].items[0]; // 문자 섹션 — audioKey 없음
+      it.script = [{ speaker: null, ja: "山です。" }, { speaker: null, ja: "川です。", startMs: 0, endMs: 900 } as never];
+    });
+    const r = parse(f);
+    const paths = r.success ? [] : r.error.issues.map((i) => i.path.join("."));
+    add(A, "모의 대본에 시각이 있는데 부모 문항에 audioKey가 없으면 거부 — 경로가 그 줄(script.1.startMs)을 가리킨다", !r.success && paths.includes("mocks.0.sections.0.items.0.script.1.startMs"), paths.join(" | "));
+    const ok = withTimes((g) => (g.mocks[0].sections[0].items[0].script = [{ speaker: null, ja: "山です。" }]));
+    add(A, "시각 없는 모의 대본은 audioKey 없어도 통과(옛 규칙 그대로)", parse(ok).success);
+  }
+  add(A, "jaDailyTimingIssue — 없음 null · 쌍 정상 null · 한쪽만·거꾸로는 그 칸", jaDailyTimingIssue({}) === null && jaDailyTimingIssue({ startMs: 0, endMs: 1 }) === null && jaDailyTimingIssue({ startMs: 5 })?.path === "endMs" && jaDailyTimingIssue({ endMs: 5 })?.path === "startMs" && jaDailyTimingIssue({ startMs: 5, endMs: 5 })?.path === "endMs");
+  // 저장·정규화·화면까지 칸이 지워지지 않는다
+  if (pt.success) {
+    const data = pt.data;
+    const parsedKeep = (data.lessons[0].tracks[0].lines[0] as Timed).startMs === 1200 && (data.listening.items[0].script[0] as Timed).endMs === 2500 && (data.mocks[0].sections[4].items[0].script?.[0] as Timed | undefined)?.startMs === 500;
+    const w = decideJaDailyImport(data, [], NOW).writes;
+    const round = JSON.parse(JSON.stringify(w)) as JaDailyContentRecord[]; // 파일 저장소·Firestore(frameFirestoreData) 모두 JSON 왕복
+    const lessonRec = round.find((r) => r.id === "lesson:s1-l01")!;
+    const litemRec = round.find((r) => r.id === "litem:li-01")!;
+    const mockRec = round.find((r) => r.id === "mock:r1")!;
+    const storeKeep =
+      ((lessonRec.data as JaDailyLesson).tracks[0].lines[0] as Timed).endMs === 3400 &&
+      ((litemRec.data as { script: Timed[] }).script[0].startMs === 0) &&
+      ((mockRec.data as { sections: { items: { script?: Timed[] }[] }[] }).sections[4].items[0].script?.[0].endMs === 2100);
+    const d1 = resolveJaDailySession(1, round, []);
+    const viewKeep = d1.ok && d1.kaiwa.type === "unit" && (d1.kaiwa.tracks[0].lines[0] as Timed).startMs === 1200 && (d1.kaiwa.tracks[0].lines[0] as Timed).endMs === 3400;
+    const idxSame = JSON.stringify(toJaDailyContentIndex(round)) === JSON.stringify(toJaDailyContentIndex(toRecords(FILE)));
+    add(A, "정규화 후 칸 보존 — zod 결과 · 가져오기 결정 쓰기 · JSON 왕복(저장소) · 회차 화면 응답(회화 트랙)까지 startMs/endMs 그대로 · 색인은 시각과 무관", parsedKeep && storeKeep && viewKeep && idxSame);
+    const again = decideJaDailyImport(data, w, NOW);
+    add(A, "같은 시각 파일 다시 가져오기 = unchanged(쓰기 0)", again.writes.length === 0);
+    const back = decideJaDailyImport(parsedFile.success ? parsedFile.data : FILE, w, NOW);
+    const backLesson = back.writes.find((x) => x.id === "lesson:s1-l01");
+    add(
+      A,
+      "시각 없는 옛 파일을 다시 넣으면 그 문서의 시각도 사라진다(문서 통째 교체 — 줄 단위 병합 없음, SPEC §15-8-1)",
+      back.writes.length === 3 && back.result.lesson.updated === 1 && back.result.litem.updated === 1 && back.result.mock.updated === 1 && backLesson !== undefined && (backLesson.data as JaDailyLesson).tracks[0].lines[0].startMs === undefined,
+      JSON.stringify(back.result),
+    );
+    const grow = Buffer.byteLength(JSON.stringify(data)) - Buffer.byteLength(JSON.stringify(FILE));
+    add(A, "시각 칸 증가량은 줄당 수십 바이트(6MB 상한 영향 없음)", grow > 0 && grow < 200, `${grow}B / 3줄`);
+  }
+  // 화면 판정(순수 — lib/ja-daily-line-seek)
+  const L = [
+    { startMs: 0, endMs: 2000 },
+    { startMs: 1800, endMs: 4000 }, // 앞 줄과 겹침
+    {}, // 시각 없음
+    { startMs: 4000, endMs: 9000 }, // 원음 길이(5초) 넘음
+    { startMs: 4000, endMs: 5200 }, // 길이 + 여유 안
+  ];
+  add(A, "jaDailyLineSpan — 길이 미확정(NaN·0·Infinity) null · 시각 없음 null · 길이 넘으면 null · 여유 안이면 그대로", jaDailyLineSpan(L[0], Number.NaN) === null && jaDailyLineSpan(L[0], 0) === null && jaDailyLineSpan(L[0], Infinity) === null && jaDailyLineSpan(L[2], 5) === null && jaDailyLineSpan(L[3], 5) === null && JSON.stringify(jaDailyLineSpan(L[4], 5)) === '{"startMs":4000,"endMs":5200}' && JA_DAILY_DURATION_SLACK_MS === 250);
+  add(A, "jaDailyLineSpan — 저장본이 이상해도 거른다(소수·거꾸로·한쪽만)", jaDailyLineSpan({ startMs: 0.5, endMs: 9 }, 5) === null && jaDailyLineSpan({ startMs: 9, endMs: 3 }, 5) === null && jaDailyLineSpan({ startMs: 9 }, 5) === null);
+  add(A, "jaDailyLineAt — 겹치면 시작이 늦은 줄 · endMs는 제외 경계 · 범위 넘은 줄은 강조 안 함 · 없으면 null", jaDailyLineAt(L, 1900, 5) === 1 && jaDailyLineAt(L, 500, 5) === 0 && jaDailyLineAt(L, 4000, 5) === 4 && jaDailyLineAt(L, 7000, 5) === null && jaDailyLineAt(L, 500, Number.NaN) === null);
+  add(A, "jaDailyLineSeekMs — 줄 탭 = 줄 시작 · 단어 탭 = 시작 + 비율×길이 − 300ms · 줄 시작 아래로 안 내려감", jaDailyLineSeekMs({ startMs: 1000, endMs: 3000 }) === 1000 && jaDailyLineSeekMs({ startMs: 1000, endMs: 3000 }, 0.5) === 1700 && jaDailyLineSeekMs({ startMs: 1000, endMs: 3000 }, 0.1) === 1000);
+  const toks = [{ surface: "山" }, { surface: "へ" }, { surface: "行" }, { surface: "きます。" }];
+  add(A, "토큰 단위 — 토큰 안 어디를 눌러도 그 토큰 머리 · 줄 끝 뒤(캐럿)는 마지막 토큰 머리 · 비율은 토큰 머리 기준", jaTokenStartChar(toks, 4) === 3 && jaTokenStartChar(toks, 2) === 2 && jaTokenStartChar(toks, 99) === 3 && jaTokenStartChar([{ surface: "かきく" }], 3) === 0 && jaTokenStartChar(null, 4) === 4 && jaDailyTapFrac("山へ行きます。", 5, toks) === jaDailyTapFrac("山へ行きます。", 3, toks) && jaDailyTapFrac("山へ行きます。", null, toks) === 0);
+  add(A, "줄 시각 모듈은 zod를 끌어오지 않는다(런타임 import = word-seek뿐)", [...src("../lib/ja-daily-line-seek.ts").matchAll(/^import (?!type )[^;]*from "([^"]+)"/gm)].map((m) => m[1]).join(",") === "./word-seek");
 }
 
 // ---------------------------------------------------------------------------
@@ -445,6 +555,69 @@ void (async () => {
 }
 
 // ---------------------------------------------------------------------------
+// 6-1) 줄 시각 — 회차 응답·재가져오기 보존을 청해·모의까지(Codex review 4 #8). rec가 정의된 뒤라 여기 둔다
+// ---------------------------------------------------------------------------
+{
+  const A = "줄 시각";
+  type Timed = { startMs?: number; endMs?: number };
+  const base = jaDailyImportFileSchema.safeParse(FILE);
+  const timed = structuredClone(FILE);
+  for (const it of timed.listening.items) it.script.forEach((l, i) => Object.assign(l, { startMs: i * 1000, endMs: i * 1000 + 900 }));
+  for (const m of timed.mocks)
+    for (const sec of m.sections)
+      for (const it of sec.items) if (it.audioKey) it.script = [{ speaker: null, ja: "山へ行きます。", startMs: 100, endMs: 1900 } as never];
+  for (const l of timed.lessons) for (const t of l.tracks) t.lines.forEach((x, i) => Object.assign(x, { startMs: i * 2000, endMs: i * 2000 + 1500 }));
+  const pt = jaDailyImportFileSchema.safeParse(timed);
+  add(A, "모든 청해 대본·청해 모의 대본·회화 줄에 시각을 넣은 파일 통과", pt.success && base.success, pt.success ? "" : JSON.stringify(pt.error.issues.slice(0, 3)));
+  if (pt.success && base.success) {
+    const recs = JSON.parse(JSON.stringify(decideJaDailyImport(pt.data, [], NOW).writes)) as JaDailyContentRecord[];
+    const course = buildJaDailyCourse(toJaDailyContentIndex(recs));
+    let litemSeen = 0;
+    let litemTimed = 0;
+    let mockSeen = 0;
+    let mockTimed = 0;
+    let kaiwaSeen = 0;
+    let kaiwaTimed = 0;
+    const isTimed = (l: Timed | undefined) => typeof l?.startMs === "number" && typeof l?.endMs === "number";
+    for (let n = 1; n <= course.length; n++) {
+      const r = resolveJaDailySession(n, recs, Array.from({ length: n - 1 }, (_, i) => rec(i + 1)));
+      if (!r.ok) continue;
+      if (r.kaiwa.type === "unit") for (const t of r.kaiwa.tracks) for (const l of t.lines) (kaiwaSeen++, isTimed(l) && kaiwaTimed++);
+      const ex = r.exam;
+      const lits = ex.type === "litems" ? ex.items : ex.type === "tip" ? ex.examples : ex.type === "weakItems" || ex.type === "final" ? ex.litems : [];
+      for (const it of lits) for (const l of it.script) (litemSeen++, isTimed(l) && litemTimed++);
+      const mocks = ex.type === "mockItems" || ex.type === "mockSection" || ex.type === "mockScore" || ex.type === "mockReview" ? ex.items : ex.type === "weakItems" || ex.type === "final" ? ex.mockItems : [];
+      for (const v of mocks) for (const l of v.item.script ?? []) (mockSeen++, isTimed(l) && mockTimed++);
+    }
+    add(
+      A,
+      "회차 응답(전 회차) — 회화 트랙·청해 문항 대본·모의 문항 대본까지 시각이 빠짐없이 실려 온다",
+      kaiwaSeen > 0 && litemSeen > 0 && mockSeen > 0 && kaiwaTimed === kaiwaSeen && litemTimed === litemSeen && mockTimed === mockSeen,
+      `회화 ${kaiwaTimed}/${kaiwaSeen} · 청해 ${litemTimed}/${litemSeen} · 모의 ${mockTimed}/${mockSeen}`,
+    );
+    const back = decideJaDailyImport(base.data, recs, NOW);
+    const leftover = back.writes.some((w) => /"(startMs|endMs)"/.test(JSON.stringify(w.data)));
+    const kinds = new Set(back.writes.map((w) => w.kind));
+    add(
+      A,
+      "시각 없는 옛 파일 재가져오기 — 회화·청해·모의 모든 바뀐 문서에서 시각이 사라진다(줄 단위 병합 없음)",
+      !leftover && kinds.has("lesson") && kinds.has("litem") && kinds.has("mock") && back.result.lesson.updated === 33 && back.result.mock.updated === 2,
+      JSON.stringify(back.result),
+    );
+  }
+  add(
+    A,
+    "원음 길이 판정(Codex review 4 #1) — 시작이 길이 이상이면 여유 안이라도 null(5.1–5.2s / 5s) · 시작 = 길이도 null · 시작이 안이고 끝이 여유 안이면 통과",
+    jaDailyLineSpan({ startMs: 5100, endMs: 5200 }, 5) === null && jaDailyLineSpan({ startMs: 5000, endMs: 5100 }, 5) === null && jaDailyLineSpan({ startMs: 4999, endMs: 5200 }, 5) !== null,
+  );
+  add(
+    A,
+    "jaDailyLineHasTiming — 길이와 무관한 쌍 판정(대기 이동용): 정상 true · 한쪽만·거꾸로·소수·음수 false",
+    jaDailyLineHasTiming({ startMs: 0, endMs: 1 }) && !jaDailyLineHasTiming({ startMs: 0 }) && !jaDailyLineHasTiming({ startMs: 5, endMs: 5 }) && !jaDailyLineHasTiming({ startMs: 0.5, endMs: 9 }) && !jaDailyLineHasTiming({ startMs: -1, endMs: 9 }) && !jaDailyLineHasTiming(undefined),
+  );
+}
+
+// ---------------------------------------------------------------------------
 // 7) 회차 풀기
 // ---------------------------------------------------------------------------
 {
@@ -641,11 +814,11 @@ function report() {
   // 배선(화면)
   const ex = src("../components/ja-daily-exam.tsx");
   add(A, "실전(mockSection) 풀이 중 블록 → 상단 스트릭·도우미 숨김(isExamScreen의 blockCount) · 끝나면 풂", /usePhraseHelperBlock\(!finished\)/.test(ex));
-  add(A, "채점표 오답 보기는 답하지 않는다(86회 오답 다시 풀기를 지킨다)", /view\.type === "mockScore"[\s\S]{0,900}onPick=\{null\}/.test(ex));
+  add(A, "채점표 오답 보기는 답하지 않는다(86회 오답 다시 풀기를 지킨다)", /view\.type === "mockScore"[\s\S]{0,900}<MockRevealCard[\s\S]{0,200}picked=\{null\}/.test(ex) && /function MockRevealCard[\s\S]{0,1200}<MockChoices v=\{v\} picked=\{picked\} answered onPick=\{null\} \/>/.test(ex));
   const kw = codeOnly("../components/ja-daily-kaiwa.tsx");
   const shd = codeOnly("../components/use-ja-daily-shadow.tsx");
   const md0 = codeOnly("../components/ja-daily-media.tsx");
-  add(A, "따라 말하기는 한 곳(use-ja-daily-shadow) — 회화·요령 대본이 같이 쓰고 각자 큐를 만들지 않는다", /useJaDailyShadow\(repeat\)/.test(kw) && /useJaDailyShadow\(repeat\)/.test(ex) && !/speakQueue|bindMediaSession/.test(kw) && !/speakQueue|bindMediaSession/.test(codeOnly("../components/ja-daily-exam.tsx")) && /buildJaDailyShadowItems\(target\.lines, rep, from\)/.test(shd) && /rep: number = repeat\)/.test(shd) && /pauseAllMedia\(\);\s*unlockSpeechPlayback\(\);/.test(shd));
+  add(A, "따라 말하기는 한 곳(use-ja-daily-shadow) — 회화·요령 대본이 같이 쓰고 각자 큐를 만들지 않는다", /useJaDailyShadow\(repeat\)/.test(kw) && /useJaDailyShadow\(repeat\)/.test(ex) && !/speakQueue|bindMediaSession/.test(kw) && !/speakQueue|bindMediaSession/.test(codeOnly("../components/ja-daily-exam.tsx")) && /buildJaDailyShadowItems\(target\.lines, rep, from\)/.test(shd) && /rep: number = repeatRef\.current\)/.test(shd) && /repeatRef\.current = repeat;/.test(shd) && /pauseAllMedia\(\);\s*unlockSpeechPlayback\(\);/.test(shd));
   // 사람별 기록(SPEC §29-1·§29-8 3) — 진도·replay·같은 id 판정은 그 사람 기록만
   {
     const mixed = [rec(1), rec(2), { ...rec(1), id: "m1", person: "mama" as const }];
@@ -668,7 +841,7 @@ function report() {
   add(
     A,
     "문장 탭(회화·요령 대본) — 따라 말하기가 켜져 있으면 그 문장부터(§15-7) · 아니면 멈추고 바인딩을 푼 뒤 원음 정지 → 그 문장 발음(탭한 단어 근처부터)",
-    /if \(active\) \{\s*startShadow\(target\(t\), i\);\s*return;\s*\}[\s\S]{0,400}?if \(shadowRef\.current\) stopShadow\(true\);\s*pauseAllMedia\(\);[\s\S]{0,120}?speakLineFromTap\(e, l\.ja\)/.test(kw) &&
+    /if \(active\) \{\s*startShadow\(target, i\);\s*return;\s*\}[\s\S]{0,200}?if \(shadowRef\.current\) stopShadow\(true\);[\s\S]{0,900}?pauseAllMedia\(\);\s*speakLineFromTap\(e, l\.ja\)/.test(kw) &&
       /if \(active\) \{\s*sh\.startShadow\(target, idx\);\s*return;\s*\}\s*if \(sh\.shadowRef\.current\) sh\.stopShadow\(true\);\s*pauseAllMedia\(\);\s*speakLineFromTap\(e, it\.ja\)/.test(exc),
   );
   // 수정 루프 1(Codex review 2 P2) — 재생 중 반복 수를 바꾼 뒤 ⏪/⏩: 같은 조각 번호가 반복 수에 따라 다른 문장을 가리킨다(반례) →
@@ -692,13 +865,66 @@ function report() {
   add(
     A,
     "합성 이어 듣기 중 줄 탭 = 그 줄로(jumpSynth — 빈 줄 건너뛴 번호·탭 단어 비율·startOffsetFrac) · 그 밖은 예전처럼 그 줄 발음",
-    /const synthCtl = synthCtls\.current\.get\(t\.audioKey\)\?\.current;\s*if \(synthCtl\?\.synthOn\(\)\) \{\s*synthCtl\.jumpSynth\(i, tapFrac\(e, l\.ja, "ja-JP"\)\);\s*return;\s*\}/.test(kw) &&
-      /ctlRef=\{synthCtlRef\(t\.audioKey\)\}/.test(kw) &&
+    /const frac = tokenTapFrac\(e, l\.ja, l\.tokens\);/.test(kw) &&
+      /const ctl = synthCtl\.current;\s*if \(ctl\?\.synthOn\(\)\) \{\s*ctl\.jumpSynth\(i, frac\);\s*return;\s*\}/.test(kw) &&
+      /ctlRef=\{synthCtl\}/.test(kw) &&
       /jumpSynth: \(line, frac\) => \{\s*const i = lineToItemRef\.current\[line\] \?\? -1;\s*if \(i >= 0\) startSynth\(i, frac\);/.test(md0) &&
       /lineToItem\.push\(text \? items\.length : -1\)/.test(md0) &&
       /startOffsetFrac: frac, startLeadSec: WORD_SEEK_LEAD_SEC/.test(md0),
   );
-  add(A, "칸을 떠나면(언마운트) 큐를 멈추고 잠금 화면 바인딩을 푼다", /useEffect\(\s*\(\) => \(\) => \{\s*runRef\.current \+= 1;\s*stopRef\.current\?\.\(\);\s*stopRef\.current = null;\s*unbindRef\.current\?\.\(\);\s*unbindRef\.current = null;\s*\},\s*\[\],?\s*\)/.test(shd));
+  add(A, "칸을 떠나면(언마운트) 감시를 끝내고 큐를 멈추고 잠금 화면 바인딩을 푼다", /return \(\) => \{\s*watch\.stop\(\);\s*watchRef\.current = null;\s*runRef\.current \+= 1;\s*stopRef\.current\?\.\(\);\s*stopRef\.current = null;\s*unbindRef\.current\?\.\(\);\s*unbindRef\.current = null;\s*\};\s*\}, \[\]\);/.test(shd));
+  // SPEC §15-8(2026-12-07) — 원음 줄 시각 · 잠금 화면 ±초 배선(정적)
+  {
+    const la = codeOnly("../components/use-ja-daily-line-audio.ts");
+    add(
+      A,
+      "§15-8 회화 줄 탭 순서 — ① 따라 말하기 → ② 원음 줄 시각(seekLine, 토큰 비율, 실패 대체 = 그 줄 합성) → ③ 합성 이어 듣기 jump → ④ 그 줄 합성 · 카드가 자기 재생기를 onAudioElement로 쥔다 · 강조는 따라 말하기 재생 중이면 그 줄, 아니면 원음 위치",
+      /const lineAudio = useJaDailyLineAudio\(t\.lines\);/.test(kw) &&
+        /onAudioElement=\{lineAudio\.onAudioElement\}/.test(kw) &&
+        /if \(active\) \{\s*startShadow\(target, i\);\s*return;\s*\}\s*const frac = tokenTapFrac\(e, l\.ja, l\.tokens\);\s*if \(shadowRef\.current\) stopShadow\(true\);\s*if \(\s*lineAudio\.seekLine\(i, frac, \(\) => \{\s*pauseAllMedia\(\);\s*speakLineFrac\(l\.ja, frac\);\s*\}\)\s*\)\s*return;\s*const ctl = synthCtl\.current;\s*if \(ctl\?\.synthOn\(\)\) \{\s*ctl\.jumpSynth\(i, frac\);\s*return;\s*\}\s*pauseAllMedia\(\);\s*speakLineFromTap\(e, l\.ja\);/.test(kw) &&
+        /const hi = active\?\.state === "playing" \? active\.line === i : lineAudio\.activeLine !== null \? lineAudio\.activeLine === i : active\?\.line === i;/.test(kw) &&
+        /onAudioElement=\{onAudioElement\}/.test(md0),
+    );
+    add(
+      A,
+      "§15-8 청해·모의 대본 줄 — 공개 뒤에만(청해 done · 연습 answered · 실전은 섹션 끝 MockRevealCard) · 원음 시각이면 이동, 아니면 그 줄만 합성 단발 · 실전 풀이 중 MockHead엔 연결 없음",
+      /const frac = tapFrac\(e, l\.ja, "ja-JP"\);\s*if \(\s*audio\.seekLine\(i, frac, \(\) => \{\s*pauseAllMedia\(\);\s*speakLineFrac\(l\.ja, frac\);\s*\}\)\s*\)\s*return;\s*pauseAllMedia\(\);\s*speakLineFromTap\(e, l\.ja\);/.test(exc) &&
+        /\{done \? \([\s\S]{0,300}<ScriptLines lines=\{item\.script\} audio=\{lineAudio\} withKo \/>/.test(exc) &&
+        /revealScript=\{answered\} onAudioElement=\{lineAudio\.onAudioElement\}/.test(exc) &&
+        /\{answered \? <MockExplain v=\{v\} audio=\{lineAudio\} \/> : null\}/.test(exc) &&
+        /showPassage=\{!prev \|\| prev\.passage\?\.id !== v\.passage\?\.id\} revealScript=\{false\} \/>/.test(exc) &&
+        /if \(finished\) \{[\s\S]{0,1500}<MockRevealCard/.test(exc) &&
+        !/<li key=\{i\} className="t-caption" lang="ja">/.test(exc),
+    );
+    add(
+      A,
+      "§15-8 재생기 훅 — 시각 쌍 없음·길이 아는데 범위 밖이면 아무것도 안 바꾸고 false · 맡으면 다른 소리 멈춤 → 합성 잠금 해제(탭 안) → play · 길이 모르면 대기 이동(loadedmetadata) · 거절(AbortError 제외)·메타 뒤 범위 밖·오류면 대체 — 요청 번호(모든 탭·다른 합성 시작에 오른다)로 낡은 대체 금지 · 강조는 재생 중만",
+      /const seekLine = useCallback\(\(i: number, frac: number, fallback: \(\) => void\): boolean => \{\s*reqRef\.current \+= 1;\s*pendingRef\.current = null;\s*const a = elRef\.current;\s*const line = linesRef\.current\[i\];\s*if \(!a \|\| !jaDailyLineHasTiming\(line\)\) return false;/.test(la) &&
+        /window\.addEventListener\(PLAYBACK_START_EVENT, drop\);/.test(la) &&
+        /const span = jaDailyLineSpan\(line, a\.duration\);\s*if \(!span\) return false;/.test(la) &&
+        /const req = \+\+reqRef\.current;\s*pendingRef\.current = null;\s*stopSpeaking\(\);\s*unlockSpeechPlayback\(\);\s*pauseAllMedia\(a\);/.test(la) &&
+        /if \(target === null\) \{[\s\S]{0,200}pendingRef\.current = \{ req, i, frac, fallback \};/.test(la) &&
+        /if \(reqRef\.current !== req\) return;/.test(la) &&
+        /"AbortError" \? undefined : fail\(\)/.test(la) &&
+        /if \(p\.req !== reqRef\.current\) return;[\s\S]{0,400}el\.pause\(\);[\s\S]{0,80}p\.fallback\(\);/.test(la) &&
+        /\["loadedmetadata", onMeta\]/.test(la) &&
+        /if \(el\.paused \|\| el\.ended\) \{\s*set\(null\);/.test(la) &&
+        /if \(activeRef\.current === v\) return;/.test(la) &&
+        !/speak(Queue|LineFromTap|LineFrac)?\(/.test(la),
+    );
+    add(
+      A,
+      "§15-8-3 따라 말하기 잠금 화면 ±초 = 화면 ⏪/⏩와 같은 seekShadow(폭 = 누른 시점 rec-seek-step, OS seekOffset 우선) · 조작권: 다른 재생기면 놓고 다시 ▶면 다시 쥔다 · 상태 표시는 주인만 · 자기 큐는 own",
+      /seekbackward: \(d\) => seekShadow\(-mediaSeekSeconds\(d, readSeekStep\(\)\)\)/.test(shd) &&
+        /seekforward: \(d\) => seekShadow\(mediaSeekSeconds\(d, readSeekStep\(\)\)\)/.test(shd) &&
+        /watchForeignPlayback\(\(kind\) => \{\s*const s = shadowRef\.current;\s*if \(!s\) return;\s*releaseLock\(\);/.test(shd) &&
+        /if \(!ownsMediaSession\(unbindRef\.current\)\) bindFor\(target\);/.test(shd) &&
+        /setMediaSessionPlaybackState\(st, unbindRef\.current\)/.test(shd) &&
+        !/setMediaSessionPlaybackState\("/.test(shd) &&
+        /stopRef\.current = watch \? watch\.own\(start\) : start\(\);/.test(shd) &&
+        /function startShadow\(target: JaDailyShadowTarget, from = 0\) \{\s*if \(buildJaDailyShadowItems\(target\.lines, repeatRef\.current, from\)\.length === 0\) return;\s*pauseAllMedia\(\);/.test(shd),
+    );
+  }
   add(A, "잠금 화면 ⏸/▶ 가드 — ⏸는 재생 중일 때만, ▶는 멈춘 따라 말하기가 있을 때만(끝난 뒤·재생 중 ▶는 무시)", /pause: \(\) => \{\s*if \(shadowRef\.current\?\.state !== "playing"\) return;/.test(shd) && /play: \(\) => \{\s*const s = shadowRef\.current;\s*if \(!s \|\| s\.state === "playing"\) return;/.test(shd));
   add(A, "잠금 화면 ▶(이어 듣기)도 원음 <audio>를 먼저 멈춘다 — 원음과 따라 말하기가 겹치지 않는다", /play: \(\) => \{[\s\S]{0,200}?state === "playing"\) return;\s*pauseAllMedia\(\);\s*playFrom\(target, s\.line\)/.test(shd));
   add(A, "요령 원음 대본은 접지 않은 독립 카드(📜 원음 대본) · \"다음\"에서 따라 말하기를 멈추고 바인딩을 푼다", /data-testid="ja-daily-tip-drills"/.test(ex) && !/<details[^>]*ja-daily-tip-drills/.test(ex) && /sh\.stopShadow\(true\);\s*pauseAllMedia\(\);\s*onDone\(answers\)/.test(ex));

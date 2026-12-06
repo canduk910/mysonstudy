@@ -67,7 +67,15 @@ export interface JaDailyToken {
   surface: string;
   reading: string | null;
 }
-export interface JaDailyLine {
+/**
+ * 줄 시각(SPEC §15-8-1 — 선택, 2026-12-07 추가). 그 줄이 속한 원음 트랙(`audioKey`) 기준 정수 ms, `0 ≤ startMs < endMs`, **쌍으로만**.
+ * 없으면 옛 동작(합성). 트랙 길이를 넘는지는 서버가 모른다 — 기기가 원음 길이를 읽은 뒤 범위 안의 줄만 원음으로 옮긴다.
+ */
+export interface JaDailyLineTiming {
+  startMs?: number;
+  endMs?: number;
+}
+export interface JaDailyLine extends JaDailyLineTiming {
   id: string;
   speaker: string | null;
   ja: string;
@@ -119,7 +127,7 @@ export interface JaDailyListeningTip {
   /** 원음 대본(선택 — 2026-11-16 추가, 없던 옛 파일도 그대로 통과) */
   drills?: JaDailyTipDrill[];
 }
-export interface JaDailyScriptLine {
+export interface JaDailyScriptLine extends JaDailyLineTiming {
   speaker: string | null;
   ja: string;
   ko: string;
@@ -156,9 +164,14 @@ export interface JaDailyMockItem {
   imageChoicesKo?: string[];
   /** 보기가 소리로만 나온다 — 답하기 전엔 보기 글자를 숨긴다 */
   choicesAreAudio?: boolean;
-  script?: { speaker: string | null; ja: string }[];
+  /** 시각(startMs·endMs)이 있는 줄이 하나라도 있으면 audioKey 필수(§15-8-1) */
+  script?: JaDailyMockScriptLine[];
   translationKo?: string;
   explanationKo?: string;
+}
+export interface JaDailyMockScriptLine extends JaDailyLineTiming {
+  speaker: string | null;
+  ja: string;
 }
 export interface JaDailyMockSection {
   section: JaDailyMockSectionName;
@@ -210,6 +223,27 @@ export function isUnderlineMarkupValid(s: string): boolean {
 }
 const marked = (max: number) => exact(max).refine(isUnderlineMarkupValid, { message: "밑줄 표시 [[ ]]의 짝이 맞지 않아요" });
 
+/** 줄 시각 상한 — 트랙 하나 4시간(실측 트랙은 수 분). 정수 ms만(소수·음수·null 거부 — z.number는 null을 받지 않는다) */
+export const JA_DAILY_LINE_MS_MAX = 4 * 60 * 60 * 1000;
+const LINE_MS = z.number().int("시각은 정수 ms여야 해요").min(0, "시각은 0 이상이어야 해요").max(JA_DAILY_LINE_MS_MAX);
+/** 세 대본 스키마가 공유하는 선택 칸 */
+const timingFields = { startMs: LINE_MS.optional(), endMs: LINE_MS.optional() };
+
+/** 줄 시각 쌍 규칙(§15-8-1) — 한쪽만·거꾸로·같은 값이면 문제를 돌려준다(없으면 null). 화면 판정 `jaDailyLineSpan`과 같은 규칙 */
+export function jaDailyTimingIssue(l: JaDailyLineTiming): { path: "startMs" | "endMs"; message: string } | null {
+  const hasS = l.startMs !== undefined;
+  const hasE = l.endMs !== undefined;
+  if (!hasS && !hasE) return null;
+  if (!hasS) return { path: "startMs", message: "startMs와 endMs는 함께 있어야 해요" };
+  if (!hasE) return { path: "endMs", message: "startMs와 endMs는 함께 있어야 해요" };
+  if ((l.startMs as number) >= (l.endMs as number)) return { path: "endMs", message: "endMs는 startMs보다 커야 해요" };
+  return null;
+}
+function refineTiming(l: JaDailyLineTiming, ctx: z.RefinementCtx): void {
+  const issue = jaDailyTimingIssue(l);
+  if (issue) ctx.addIssue({ code: "custom", path: [issue.path], message: issue.message });
+}
+
 const lineSchema = z
   .object({
     id: ID,
@@ -217,9 +251,11 @@ const lineSchema = z
     ja: exact(L.jaMax),
     tokens: z.array(jaTokenSchema).min(1).max(200),
     ko: ko(L.koMax),
+    ...timingFields,
   })
   .strict()
-  .refine((l) => tokensJoinEqual(l.tokens, l.ja), { message: "토큰 surface를 이으면 ja와 같아야 해요", path: ["tokens"] });
+  .refine((l) => tokensJoinEqual(l.tokens, l.ja), { message: "토큰 surface를 이으면 ja와 같아야 해요", path: ["tokens"] })
+  .superRefine(refineTiming);
 
 const trackSchema = z
   .object({ audioKey: AUDIO_KEY, part: z.enum(JA_DAILY_TRACK_PARTS), lines: z.array(lineSchema).max(L.linesPerTrack) })
@@ -276,7 +312,10 @@ const tipSchema = z
   })
   .strict();
 
-const scriptLineSchema = z.object({ speaker: SPEAKER, ja: exact(L.jaMax), ko: ko(L.koMax) }).strict();
+const scriptLineSchema = z.object({ speaker: SPEAKER, ja: exact(L.jaMax), ko: ko(L.koMax), ...timingFields }).strict().superRefine(refineTiming);
+
+/** 모의 문항 대본 줄 — 청해 훈련 대본과 달리 ko가 없다(별도 스키마). 시각 칸 규칙은 같다 */
+const mockScriptLineSchema = z.object({ speaker: SPEAKER, ja: exact(L.jaMax), ...timingFields }).strict().superRefine(refineTiming);
 
 const listeningItemSchema = z
   .object({
@@ -326,7 +365,7 @@ const mockItemSchema = z
     questionJa: exact(L.stemMax).optional(),
     imageChoicesKo: z.array(ko(L.choiceMax)).min(2).max(4).optional(),
     choicesAreAudio: z.boolean().optional(),
-    script: z.array(z.object({ speaker: SPEAKER, ja: exact(L.jaMax) }).strict()).max(L.scriptLines).optional(),
+    script: z.array(mockScriptLineSchema).max(L.scriptLines).optional(),
     translationKo: ko(L.explanationMax).optional(),
     explanationKo: ko(L.explanationMax).optional(),
   })
@@ -335,6 +374,15 @@ const mockItemSchema = z
   .refine((it) => it.imageChoicesKo === undefined || it.imageChoicesKo.length === it.choices.length, {
     message: "imageChoicesKo 길이는 보기 수와 같아야 해요",
     path: ["imageChoicesKo"],
+  })
+  .superRefine((it, ctx) => {
+    // 시각은 부모 문항의 원음 기준 — 원음이 없는 문항의 시각은 가리킬 곳이 없다(§15-8-1)
+    if (it.audioKey !== undefined) return;
+    (it.script ?? []).forEach((l, i) => {
+      if (l.startMs !== undefined || l.endMs !== undefined) {
+        ctx.addIssue({ code: "custom", path: ["script", i, l.startMs !== undefined ? "startMs" : "endMs"], message: "시각이 있는 대본 줄은 문항에 audioKey가 있어야 해요" });
+      }
+    });
   });
 
 const mockSectionSchema = z

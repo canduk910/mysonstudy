@@ -93,17 +93,21 @@ export interface JaDailyAudioCtl {
  * 원음 ▶ 또는 합성 음성 이어 읽기. url: undefined = 읽는 중, null = 원음 없음.
  * fallback: 원음이 없을 때 읽을 일본어 조각들(비면 버튼을 그리지 않는다).
  * ctlRef: 합성 이어 읽기 손잡이를 받을 ref(언마운트 때 null로 되돌린다).
+ * onAudioElement: 원음 재생기 `<audio>`를 부모에게 알린다(대본 줄 탭 → 그 줄 시각으로 이동, SPEC §15-8-2 — 원음 키로 찾지 않고
+ *   카드가 자기 재생기를 직접 쥔다). 원음이 없거나 사라지면 null.
  */
 export function JaDailyAudio({
   url,
   fallback,
   label = "원음",
   ctlRef,
+  onAudioElement,
 }: {
   url: string | null | undefined;
   fallback: readonly string[];
   label?: string;
   ctlRef?: MutableRefObject<JaDailyAudioCtl | null>;
+  onAudioElement?: (el: HTMLAudioElement | null) => void;
 }) {
   const [synth, setSynth] = useState(false);
   /** 합성 이어 읽기의 지금 조각(⏪/⏩ — §15-7) */
@@ -184,6 +188,7 @@ export function JaDailyAudio({
         className="w-full"
         ariaLabel={label}
         audioTestId="ja-daily-audio"
+        onAudioElement={onAudioElement}
         onPlay={(e) => {
           stopSpeaking();
           pauseAllMedia(e.currentTarget);
