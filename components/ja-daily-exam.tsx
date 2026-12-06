@@ -23,7 +23,7 @@ import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import type { JaDailyExamView, JaDailyMockItemView, JaDailyMockScore } from "@/lib/ja-daily-contract";
 import type { JaDailyListeningItem, JaDailyTipDrill } from "@/lib/ja-daily-content";
 import { JA_DAILY_SECTION_KO, flattenJaDailyTipDrills, splitJaDailyUnderline, stripJaDailyUnderline } from "@/lib/ja-daily-quiz";
-import { speak } from "@/lib/speech";
+import { speakLineFromTap } from "@/components/use-queue-seek";
 
 export type JaDailyExamAnswer = { itemId: string; choice: number | null; correct: boolean | null };
 type Urls = Record<string, string | null>;
@@ -446,6 +446,7 @@ function TipDrills({ drills, titleKo, sh, repeat, setRepeat }: { drills: readonl
         onPause={sh.pauseShadow}
         onResume={(line) => sh.startShadow(target, line)}
         onStop={() => sh.stopShadow(true)}
+        onSeek={sh.seekShadow}
         testId="ja-daily-tip-shadow"
       />
       <ol className="mt-3 flex flex-col gap-4">
@@ -464,13 +465,20 @@ function TipDrills({ drills, titleKo, sh, repeat, setRepeat }: { drills: readonl
                       type="button"
                       className={`w-full rounded-[var(--radius-box)] border px-3 py-2 text-left ${active && active.line === idx ? "border-accent bg-accent-soft" : "border-line bg-surface"}`}
                       data-testid="ja-daily-tip-line"
-                      onClick={() => {
+                      onClick={(e) => {
+                        // §15-7-4: 대본 따라 말하기가 재생 중·일시정지면 그 문장부터 이어 간다
+                        if (active) {
+                          sh.startShadow(target, idx);
+                          return;
+                        }
                         if (sh.shadowRef.current) sh.stopShadow(true);
                         pauseAllMedia();
-                        speak(it.ja, "ja-JP");
+                        speakLineFromTap(e, it.ja);
                       }}
                     >
-                      <JaRuby tokens={it.tokens} className="text-lg" />
+                      <span data-tap-text>
+                        <JaRuby tokens={it.tokens} className="text-lg" />
+                      </span>
                       {showKo ? <span className="t-caption mt-0.5 block text-ink-2">{it.ko}</span> : null}
                     </button>
                   </li>

@@ -35,12 +35,15 @@
  *   범례(alternates가 비면 그 자리에 다시 가져오기 안내). 맨 끝에 닫힌 "📘 교재 표현 목록"(읽기 전용 — 옛 ③ 탭 목록, 대본·프리페치 밖).
  */
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import ToeicGuideExprList from "@/components/toeic-guide-expr-list";
 import { FrameLine } from "@/components/toeic-template-lines";
 import TtsEngineControl from "@/components/tts-engine-control";
 import TtsSpeedControl from "@/components/tts-speed-control";
 import { useToeicShadowSettings } from "@/components/use-toeic-shadow-settings";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek, wordTapTarget } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC } from "@/lib/word-seek";
 import { prefetchSpeech, speakQueue } from "@/lib/speech";
 import {
   TOEIC_GUIDE_SCRIPT_MODES,
@@ -249,20 +252,27 @@ export default function ToeicGuideReadView({
     el.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
   }, [activeAddr]);
 
-  /** [start, end) 구간을 이어 읽는다. ⚠️ onClick 안에서 **동기로** 부른다(await·setTimeout 금지 — iOS 재생 잠금). */
-  function playRange(start: number, end: number = script.length) {
+  /** 지금 구간의 끝(⏪/⏩·단어 탭으로 다시 걸 때 같은 끝을 쓴다 — §15-7) */
+  const rangeEndRef = useRef(0);
+
+  /**
+   * [start, end) 구간을 이어 읽는다. ⚠️ onClick 안에서 **동기로** 부른다(await·setTimeout 금지 — iOS 재생 잠금).
+   * `frac`(단어 탭): 첫 조각 안 시작 비율 — 0.3초 앞에서(§15-7-4).
+   */
+  function playRange(start: number, end: number = script.length, frac?: number) {
     if (start < 0 || start >= end || start >= script.length) return;
     const run = ++runRef.current;
     const key = scriptKey;
+    rangeEndRef.current = Math.min(end, script.length);
     stopRef.current = null; // 옛 큐는 speakQueue 안에서 끊긴다(옛 onEnd는 실행 번호로 무시)
     setPausing(false);
     const stop = speakQueue(
-      script.slice(start, end).map((p) => ({ text: p.text, lang: p.lang, pauseAfterMs: p.pauseAfterMs })),
+      script.slice(0, end).map((p) => ({ text: p.text, lang: p.lang, pauseAfterMs: p.pauseAfterMs })),
       {
         onItem: (i) => {
           if (runRef.current !== run) return;
           setPausing(false);
-          setPlaying({ key, index: start + i });
+          setPlaying({ key, index: i });
         },
         onPause: () => {
           if (runRef.current === run) setPausing(true);
@@ -274,9 +284,26 @@ export default function ToeicGuideReadView({
           setPausing(false);
         },
       },
+      { startIndex: start, startOffsetFrac: frac, startLeadSec: frac ? WORD_SEEK_LEAD_SEC : 0 },
     );
     if (runRef.current === run) stopRef.current = stop;
     if (settingsRef.current) settingsRef.current.open = false; // 커진 sticky 바가 따라가는 줄을 덮지 않게
+  }
+
+  // ⏪/⏩(§15-7-3) — 조각 안은 그 자리에서, 경계는 같은 구간 끝으로 다시 건다
+  const onSeek = useQueueSeek({
+    current: cur,
+    count: rangeEndRef.current,
+    restart: (i) => playRange(i, rangeEndRef.current),
+    finish: () => stopPlayback(),
+  });
+
+  /** 줄 영어의 단어 탭(§15-7-4) — 이어 읽기가 도는 중일 때만. 그 줄 조각에서 단어를 찾아 그 자리부터(구간 끝은 대본 끝) */
+  function onLineWordTap(e: ReactMouseEvent<HTMLElement>, range: Range | undefined) {
+    if (cur == null || !range) return;
+    const hit = wordTapTarget(e, script.slice(range[0], range[1]).map((p) => p.text), "en-US");
+    if (!hit) return;
+    playRange(range[0] + hit.piece, script.length, hit.frac || undefined);
   }
 
   /** 예문 🔊 — 대본과 같은 정리 함수를 거친 글자(캐시 키가 같다). 강조 없이 그 문장만 */
@@ -516,7 +543,12 @@ export default function ToeicGuideReadView({
         )}
         {line.en !== null && (
           <div className={s.enRow}>
-            <p className={s.en} lang="en">
+            <p
+              className={s.en}
+              lang="en"
+              onClick={opts.folded ? undefined : (e) => onLineWordTap(e, addr.line.get(`${si}:${bi}:${li}`))}
+              data-word-tap={!opts.folded && cur != null ? "" : undefined}
+            >
               {marked}
               {opts.ghostLead && lead?.en ? <span className={s.ghost}>{lead.en.trimEnd()} </span> : null}
               <EnText en={opts.ghostLead ? line.en.trimStart() : line.en} emphasis={line.emphasis} underline={line.underline} />
@@ -799,6 +831,7 @@ export default function ToeicGuideReadView({
             {cur != null ? `${cur + 1} / ${script.length}` : `${script.length}조각`}
             {cur != null && pausing ? " · 🗣️ 따라 말해 보세요" : ""}
           </span>
+          <SeekBar onSeek={onSeek} disabled={cur == null} testId="guide-seek" />
           <details className={s.settings} ref={settingsRef}>
             <summary className={s.settingsSummary}>⚙️ 소리 설정</summary>
             <div className={s.settingsBody}>

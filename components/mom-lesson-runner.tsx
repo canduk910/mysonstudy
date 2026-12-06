@@ -10,13 +10,16 @@
  * - 소리는 이 화면이 연 큐만 멈춘다(전역 stopSpeaking 금지). 마이크는 언마운트에서 놓는다.
  */
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { MOM_VERDICT_KO, type MomCheck, type MomLessonRecord, type MomVerdict } from "@/lib/mom-contract";
 import { judgeMomSpeech, type MomJudge } from "@/lib/mom-judge";
 import { momHintText, momListenScript, momShadowRepeat, momShadowScript } from "@/lib/mom-lesson-script";
 import type { MomLesson } from "@/lib/mom-plan";
 import { createMicKeeper, MIC_CHECK_GUM_TIMEOUT_MS, MIC_ERROR_KO, MicError, setAudioSessionPlayback, toWav16kMono, type MicKeeper, type MicRecording } from "@/lib/mic-session";
 import { speakQueue, unlockSpeechPlayback, type SpeakQueueItem } from "@/lib/speech";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek, wordTapTarget } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC } from "@/lib/word-seek";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 import { toeicAudioBaseType, toeicAudioFileName } from "@/lib/toeic-attempt-contract";
 import { personFetch } from "@/lib/person-fetch";
@@ -131,34 +134,78 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
     startedAtRef.current = new Date().toISOString();
   }, []);
 
+  /** ⏪/⏩·단어 탭(§15-7)으로 다시 걸 때 쓰는 지금 대본·조각 콜백, 지금 조각 번호 */
+  const playItemsRef = useRef<SpeakQueueItem[]>([]);
+  const playOnItemRef = useRef<((i: number) => void) | undefined>(undefined);
+  const [queueAt, setQueueAt] = useState<number | null>(null);
+  /** 소리 큐 실행 번호 — 옛 큐의 늦은 onItem·onEnd가 새 큐 상태를 덮지 않게(녹음 흐름의 runRef와 별개) */
+  const playRunRef = useRef(0);
+
   const stopSound = useCallback(() => {
+    playRunRef.current += 1;
     const st = stopRef.current;
     stopRef.current = null;
     st?.();
     setPlaying(false);
     setCue(false);
     setShadowAt(null);
+    setQueueAt(null);
   }, []);
 
-  /** 탭 안에서 부른다 — iOS 재생 잠금 */
+  /** 탭 안에서 부른다 — iOS 재생 잠금. `from`·`frac`(§15-7): 그 조각부터, 첫 조각 안 비율(0.3초 앞) */
   const play = useCallback(
-    (items: SpeakQueueItem[], onItem?: (i: number) => void) => {
+    (items: SpeakQueueItem[], onItem?: (i: number) => void, from = 0, frac?: number) => {
       stopSound();
+      const run = ++playRunRef.current;
       setPlaying(true);
-      stopRef.current = speakQueue(items, {
-        onItem: (i) => {
-          setCue(false);
-          onItem?.(i);
+      playItemsRef.current = items;
+      playOnItemRef.current = onItem;
+      stopRef.current = speakQueue(
+        items,
+        {
+          onItem: (i) => {
+            if (playRunRef.current !== run) return;
+            setCue(false);
+            setQueueAt(i);
+            onItem?.(i);
+          },
+          onPause: () => {
+            if (playRunRef.current === run) setCue(true);
+          },
+          onEnd: () => {
+            if (playRunRef.current !== run) return;
+            stopRef.current = null;
+            setPlaying(false);
+            setCue(false);
+            setQueueAt(null);
+          },
         },
-        onPause: () => setCue(true),
-        onEnd: () => {
-          setPlaying(false);
-          setCue(false);
-        },
-      });
+        { startIndex: from, startOffsetFrac: frac, startLeadSec: frac ? WORD_SEEK_LEAD_SEC : 0 },
+      );
     },
     [stopSound],
   );
+
+  const onSeek = useQueueSeek({
+    current: playing ? queueAt : null,
+    count: playItemsRef.current.length,
+    isEmpty: (i) => !(playItemsRef.current[i]?.text ?? "").trim(),
+    restart: (i) => play(playItemsRef.current, playOnItemRef.current, i),
+    finish: () => stopSound(),
+  });
+
+  /**
+   * 화면 문장의 단어 탭(§15-7-4) — 듣기·따라 말하기·대화 듣기가 도는 중일 때만. `cands` = 그 문장을 읽는 대본 조각 번호들(앞에서부터).
+   */
+  function onWordTap(e: ReactMouseEvent<HTMLElement>, cands: number[]) {
+    if (!playing || queueAt === null || cands.length === 0) return;
+    const items = playItemsRef.current;
+    const hit = wordTapTarget(e, cands.map((i) => items[i]?.text ?? ""), EN);
+    if (!hit) return;
+    play(items, playOnItemRef.current, cands[hit.piece], hit.frac || undefined);
+  }
+  const wordTapLive = playing && queueAt !== null;
+  const seekBar = <SeekBar onSeek={onSeek} disabled={!playing || queueAt === null} className="mt-4" testId="mom-seek" />;
 
   const haltAsync = useCallback(() => {
     runRef.current += 1;
@@ -174,6 +221,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
   useEffect(() => {
     return () => {
       haltAsync();
+      playRunRef.current += 1; // 끊을 때 동기로 오는 onEnd가 언마운트된 화면에 setState하지 않게
       stopRef.current?.();
       stopRef.current = null;
       keeperRef.current?.release();
@@ -438,7 +486,12 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
       {step === "listen" && speak[0] ? (
         <section className="u-card p-5">
           <p className="t-caption text-ink-3">덩어리로 끊어서 들어 봐요</p>
-          <p className="mt-3 text-2xl font-bold leading-relaxed" lang="en">
+          <p
+            className="mt-3 text-2xl font-bold leading-relaxed"
+            lang="en"
+            onClick={(e) => onWordTap(e, playItemsRef.current.map((_, i) => i))}
+            data-word-tap={wordTapLive ? "" : undefined}
+          >
             {speak[0].chunks.join(" / ")}
           </p>
           <p className="t-body mt-2 text-ink-2">{speak[0].ko}</p>
@@ -453,6 +506,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
           >
             {playing ? "🔊 듣는 중… (다시 듣기)" : "🔊 듣기"}
           </button>
+          {seekBar}
           <button type="button" className="u-btn u-btn-secondary mt-3 w-full text-lg" style={BIG} onClick={() => goNext()}>
             다음
           </button>
@@ -473,6 +527,13 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
             play(momShadowScript(speak, momShadowRepeat(stage)), (i) => setShadowAt(Math.floor(i / per)));
           }}
           onNext={() => goNext()}
+          seekBar={seekBar}
+          wordTapLive={wordTapLive}
+          onWordTap={(e, si) => {
+            // 그 문장의 영어 첫 번(한국어 뜻 다음 조각)부터
+            const per = 1 + momShadowRepeat(stage);
+            onWordTap(e, [si * per + 1]);
+          }}
         />
       ) : null}
 
@@ -567,7 +628,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
           <ul className="mt-3 space-y-3">
             {listen.map((l) => (
               <li key={l.id}>
-                <p className="text-lg font-semibold" lang="en">
+                <p className="text-lg font-semibold" lang="en" onClick={(e) => onWordTap(e, [listen.indexOf(l)])} data-word-tap={wordTapLive ? "" : undefined}>
                   {l.en}
                 </p>
                 <p className="t-caption text-ink-3">{l.ko}</p>
@@ -585,6 +646,7 @@ export default function MomLessonRunner({ lesson, stage, frame, explainKo, speak
           >
             {playing ? "🔊 듣는 중… (처음부터)" : "전체 듣기 ▶"}
           </button>
+          {seekBar}
           <button type="button" className="u-btn u-btn-secondary mt-3 w-full text-lg" style={BIG} onClick={() => goNext()}>
             {playing ? "레슨 끝내기" : "건너뛰기"}
           </button>
@@ -627,6 +689,9 @@ function ShadowStep({
   at,
   onPlay,
   onNext,
+  seekBar,
+  wordTapLive,
+  onWordTap,
 }: {
   speak: SpeakItem[];
   repeat: number;
@@ -635,6 +700,10 @@ function ShadowStep({
   at: number | null;
   onPlay: () => void;
   onNext: () => void;
+  seekBar: ReactNode;
+  /** 단어 탭이 지금 먹는가(재생 중) — 눌림 표시를 그때만 */
+  wordTapLive: boolean;
+  onWordTap: (e: ReactMouseEvent<HTMLElement>, sentenceIndex: number) => void;
 }) {
   return (
     <section className="u-card p-5">
@@ -643,7 +712,7 @@ function ShadowStep({
         {speak.map((s, i) => (
           <li key={s.id} className={`rounded-lg p-3 ${at === i ? "bg-accent/10" : ""}`}>
             <p className="t-caption text-ink-3">{s.ko}</p>
-            <p className="text-lg font-semibold" lang="en">
+            <p className="text-lg font-semibold" lang="en" onClick={(e) => onWordTap(e, i)} data-word-tap={wordTapLive ? "" : undefined}>
               {s.en}
             </p>
           </li>
@@ -653,6 +722,7 @@ function ShadowStep({
       <button type="button" className="u-btn u-btn-primary mt-6 w-full text-lg" style={BIG} onClick={onPlay}>
         {playing ? "🔊 처음부터 다시" : "▶ 시작"}
       </button>
+      {seekBar}
       <button type="button" className="u-btn u-btn-secondary mt-3 w-full text-lg" style={BIG} onClick={onNext}>
         다음
       </button>

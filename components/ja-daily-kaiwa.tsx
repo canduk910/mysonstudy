@@ -11,15 +11,15 @@
  * 대본 조각은 lib/ja-daily-quiz `buildJaDailyShadowItems`(순수)가 만든다.
  */
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type MutableRefObject } from "react";
 import JaRuby from "@/components/ja-ruby";
 import JaDailyLineCheck from "@/components/ja-daily-line-check";
-import { JaDailyAudio, pauseAllMedia } from "@/components/ja-daily-media";
+import { JaDailyAudio, pauseAllMedia, type JaDailyAudioCtl } from "@/components/ja-daily-media";
 import { JaDailyShadowControls, JaDailyShadowRepeatSelect, useJaDailyShadow, useJaDailyShadowRepeat, type JaDailyShadowTarget } from "@/components/use-ja-daily-shadow";
 import type { JaDailyKaiwaCheck, JaDailyKaiwaView } from "@/lib/ja-daily-contract";
 import type { JaDailyTrack } from "@/lib/ja-daily-content";
 import { JA_DAILY_PART_KO, jaDailyLineGroups } from "@/lib/ja-daily-quiz";
-import { speak } from "@/lib/speech";
+import { speakLineFromTap, tapFrac } from "@/components/use-queue-seek";
 
 type Unit = Extract<JaDailyKaiwaView, { type: "unit" }>;
 
@@ -27,7 +27,17 @@ export default function JaDailyKaiwa({ view, urls, onDone }: { view: Unit; urls:
   const [showKo, setShowKo] = useState(true);
   const { repeat, setRepeat } = useJaDailyShadowRepeat();
   const [stage, setStage] = useState<"listen" | "check">("listen");
-  const { shadow, shadowRef, startShadow, pauseShadow, stopShadow } = useJaDailyShadow(repeat);
+  const { shadow, shadowRef, startShadow, pauseShadow, stopShadow, seekShadow } = useJaDailyShadow(repeat);
+  /** 트랙별 합성 이어 읽기 손잡이(원음 없음 → 합성 이어 듣기 중 줄 탭 = 그 줄로, §15-7-4 ①) */
+  const synthCtls = useRef(new Map<string, MutableRefObject<JaDailyAudioCtl | null>>());
+  const synthCtlRef = (key: string) => {
+    let r = synthCtls.current.get(key);
+    if (!r) {
+      r = { current: null };
+      synthCtls.current.set(key, r);
+    }
+    return r;
+  };
   const target = (track: JaDailyTrack): JaDailyShadowTarget => ({
     key: track.audioKey,
     lines: track.lines,
@@ -83,13 +93,14 @@ export default function JaDailyKaiwa({ view, urls, onDone }: { view: Unit; urls:
             return (
               <section key={t.audioKey} className="u-card p-4" data-testid="ja-daily-track">
                 <p className="t-section-title mb-2">{JA_DAILY_PART_KO[t.part]}</p>
-                <JaDailyAudio url={urls[t.audioKey]} fallback={t.lines.map((l) => l.ja)} />
+                <JaDailyAudio url={urls[t.audioKey]} fallback={t.lines.map((l) => l.ja)} ctlRef={synthCtlRef(t.audioKey)} />
                 <JaDailyShadowControls
                   active={active}
                   onStart={() => startShadow(target(t), 0)}
                   onPause={pauseShadow}
                   onResume={(line) => startShadow(target(t), line)}
                   onStop={() => stopShadow(true)}
+                  onSeek={seekShadow}
                   testId="ja-daily-shadow"
                 />
                 <ol className="mt-3 flex flex-col gap-2">
@@ -104,16 +115,30 @@ export default function JaDailyKaiwa({ view, urls, onDone }: { view: Unit; urls:
                       <button
                         type="button"
                         className={`w-full rounded-[var(--radius-box)] border px-3 py-2 text-left ${active && active.line === i ? "border-accent bg-accent-soft" : "border-line bg-surface"}`}
-                        onClick={() => {
+                        onClick={(e) => {
+                          // §15-7-4: 이 트랙 따라 말하기가 재생 중·일시정지면 그 문장부터 이어 간다
+                          if (active) {
+                            startShadow(target(t), i);
+                            return;
+                          }
+                          // §15-7-4 ①: 원음 없음 → 합성 이어 듣기가 이 트랙에서 도는 중이면 끊지 않고 그 줄(단어 근처)로 옮긴다
+                          const synthCtl = synthCtls.current.get(t.audioKey)?.current;
+                          if (synthCtl?.synthOn()) {
+                            synthCtl.jumpSynth(i, tapFrac(e, l.ja, "ja-JP"));
+                            return;
+                          }
                           if (shadowRef.current) stopShadow(true);
                           pauseAllMedia();
-                          speak(l.ja, "ja-JP");
+                          // 원음엔 줄 시각이 없다 — 그 줄을 합성 음성으로 그 단어 근처부터(일본어는 줄 안 비율 추정)
+                          speakLineFromTap(e, l.ja);
                         }}
                       >
                         <span className="flex items-start gap-2">
                           {l.speaker ? <span className="t-caption mt-1 flex-none text-ink-3">{l.speaker}</span> : null}
                           <span className="min-w-0 flex-1">
-                            <JaRuby tokens={l.tokens} className="text-lg" />
+                            <span data-tap-text>
+                              <JaRuby tokens={l.tokens} className="text-lg" />
+                            </span>
                             {keySet.has(l.id) ? <span className="ml-1 t-caption text-accent-ink">🎤</span> : null}
                             {showKo ? <span className="t-caption mt-0.5 block text-ink-2">{l.ko}</span> : null}
                           </span>

@@ -25,6 +25,26 @@ function silentUrl(ms: number): string {
   return u;
 }
 
+/**
+ * 요소의 지금 주인(구간·쉼 재생 번호) — 옛 재생이 늦게 끝나며 요소를 멈출 때, 그새 같은 요소로 새 재생이 시작됐으면 건드리지 않는다
+ * (⏪/⏩ 경계에서 곧바로 다시 걸 때 — §15-7-3).
+ */
+const owner = new WeakMap<HTMLAudioElement, number>();
+let ownerSeq = 0;
+function pauseIfOwner(el: HTMLAudioElement, id: number): void {
+  if (owner.get(el) !== id) return;
+  try {
+    el.pause();
+  } catch {
+    /* 무시 */
+  }
+}
+
+/** 구간 안 이동 통로(§15-7-3) — playSegment가 재생 중에 채운다. 목표가 구간 밖이면 아무것도 안 바꾸고 before/after */
+export interface SegmentSeekCtl {
+  seek: ((deltaSec: number) => "moved" | "before" | "after" | "unseekable") | null;
+}
+
 function setSrc(el: HTMLAudioElement, url: string): Promise<boolean> {
   return new Promise((resolve) => {
     if (el.src === url && el.readyState >= 1) {
@@ -50,12 +70,25 @@ function setSrc(el: HTMLAudioElement, url: string): Promise<boolean> {
   });
 }
 
-/** 구간 재생 — 끝까지 갔으면 true */
-export async function playSegment(el: HTMLAudioElement, url: string, clip: EnTalkClip, alive: () => boolean): Promise<boolean> {
+/**
+ * 구간 재생 — 끝까지 갔으면 true.
+ * `fromMs`(선택, §15-7-4 단어 탭): 구간 안 이 시각부터(구간 밖이면 구간 시작). `ctl`(선택, §15-7-3): 재생 중 구간 안 ⏪/⏩ 통로.
+ */
+export async function playSegment(
+  el: HTMLAudioElement,
+  url: string,
+  clip: EnTalkClip,
+  alive: () => boolean,
+  fromMs?: number,
+  ctl?: SegmentSeekCtl,
+): Promise<boolean> {
   if (!(await setSrc(el, url)) || !alive()) return false;
+  const id = ++ownerSeq;
+  owner.set(el, id);
   return new Promise((resolve) => {
     let done = false;
     const endSec = clip.endMs / 1000;
+    const startSec = clip.startMs / 1000;
     const finish = (ok: boolean) => {
       if (done) return;
       done = true;
@@ -64,11 +97,8 @@ export async function playSegment(el: HTMLAudioElement, url: string, clip: EnTal
       el.removeEventListener("pause", onPause);
       window.clearInterval(iv);
       window.clearTimeout(safety);
-      try {
-        el.pause();
-      } catch {
-        /* 무시 */
-      }
+      if (ctl && ctl.seek === seekFn) ctl.seek = null;
+      pauseIfOwner(el, id);
       resolve(ok);
     };
     const check = () => {
@@ -83,9 +113,26 @@ export async function playSegment(el: HTMLAudioElement, url: string, clip: EnTal
     el.addEventListener("timeupdate", check);
     el.addEventListener("ended", onEnded);
     const iv = window.setInterval(check, 80);
-    const safety = window.setTimeout(() => finish(alive()), clip.endMs - clip.startMs + 3000);
+    let safety = window.setTimeout(() => finish(alive()), clip.endMs - clip.startMs + 3000);
+    const seekFn = (deltaSec: number): "moved" | "before" | "after" | "unseekable" => {
+      if (done) return "unseekable";
+      const target = el.currentTime + deltaSec;
+      if (target < startSec) return "before";
+      if (target > endSec) return "after";
+      try {
+        el.currentTime = target;
+      } catch {
+        return "unseekable";
+      }
+      // 안전 타이머를 남은 길이 + 3초로 다시(뒤로 옮겼는데 옛 타이머가 먼저 끊지 않게)
+      window.clearTimeout(safety);
+      safety = window.setTimeout(() => finish(alive()), (endSec - target) * 1000 + 3000);
+      return "moved";
+    };
+    if (ctl) ctl.seek = seekFn;
+    const from = typeof fromMs === "number" && fromMs > clip.startMs && fromMs < clip.endMs ? fromMs : clip.startMs;
     try {
-      el.currentTime = clip.startMs / 1000;
+      el.currentTime = from / 1000;
     } catch {
       /* 일부 브라우저는 메타데이터 직후 seek를 늦게 받는다 — 그대로 재생 */
     }
@@ -102,6 +149,8 @@ export async function playSilence(el: HTMLAudioElement, ms: number, alive: () =>
   const wait = (t: number) => new Promise<boolean>((r) => window.setTimeout(() => r(alive()), t));
   if (!(await setSrc(el, silentUrl(ms)))) return wait(ms);
   if (!alive()) return false;
+  const id = ++ownerSeq;
+  owner.set(el, id);
   return new Promise((resolve) => {
     let done = false;
     const finish = (ok: boolean) => {
@@ -116,11 +165,7 @@ export async function playSilence(el: HTMLAudioElement, ms: number, alive: () =>
     el.addEventListener("ended", onEnded);
     const iv = window.setInterval(() => {
       if (!alive()) {
-        try {
-          el.pause();
-        } catch {
-          /* 무시 */
-        }
+        pauseIfOwner(el, id);
         finish(false);
       }
     }, 100);

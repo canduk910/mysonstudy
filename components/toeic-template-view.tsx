@@ -36,6 +36,8 @@ import TtsEngineControl from "@/components/tts-engine-control";
 import TtsSpeedControl from "@/components/tts-speed-control";
 import { useToeicShadowSettings } from "@/components/use-toeic-shadow-settings";
 import { useToeicWakeLock } from "@/components/use-toeic-wake-lock";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek } from "@/components/use-queue-seek";
 import { bindMediaSession, setMediaSessionPlaybackState } from "@/lib/media-session";
 import {
   TTS_ENGINE_EVENT,
@@ -384,6 +386,38 @@ export default function ToeicTemplateView({
     };
   });
 
+  // ⏪/⏩(§15-7-3) — 재생 중일 때만. 경계는 ⏮/⏭와 같은 모양(haltAll + playQueue)으로 그 조각부터, 마지막 조각에서 ⏩ = 완주와 같게
+  // (이어 듣기 기억 지우기). 잠금 화면에는 걸지 않는다 — 이미 ⏮/⏭가 있다(iOS가 ±초 버튼으로 바꿔 보일 수 있다).
+  const onSeek = useQueueSeek({
+    current: phase === "playing" ? pos : null,
+    count: active?.script.length ?? 0,
+    restart: (j) => {
+      if (!activeRef.current) return;
+      haltAll();
+      playQueue(runRef.current, j);
+    },
+    finish: () => {
+      const act = activeRef.current;
+      if (act) {
+        writeResumeStore(clearShadowResume(readResumeStore(), act.sig));
+        if (act.sig === sigRef.current) setResumeAt(null);
+      }
+      stopPlayer();
+    },
+  });
+
+  /** 카드 예문 탭(§15-7-4) — 따라 말하기가 재생 중·멈춤이고 그 예문이 지금 범위에 있으면 그 예문(한국어 머리)부터 */
+  function onExampleTap(key: string, example: number) {
+    const act = activeRef.current;
+    if (!act || (phaseRef.current !== "playing" && phaseRef.current !== "paused")) return;
+    const j = act.script.findIndex((p) => p.key === key && p.example === example);
+    if (j < 0) return;
+    if (phaseRef.current === "playing") {
+      haltAll();
+      playQueue(runRef.current, j);
+    } else startWith(act.script, act.sig, act.title, j);
+  }
+
   function bindMedia(title: string) {
     unbindMedia();
     unbindRef.current = bindMediaSession({
@@ -713,6 +747,7 @@ export default function ToeicTemplateView({
               바로 시작
             </button>
           )}
+          {(playing || phase === "paused") && <SeekBar onSeek={onSeek} disabled={phase !== "playing"} testId="tpl-shadow-seek" />}
         </div>
 
         {curTpl && curPiece && (
@@ -888,7 +923,7 @@ export default function ToeicTemplateView({
                         {t.examples.map((ex, j) => (
                           <li key={j} data-ex={j} className={`${s.example} ${isCur && curPiece?.example === j ? s.exampleActive : ""}`}>
                             <div className={s.exampleRow}>
-                              <p className={s.exampleEn} lang="en">
+                              <p className={s.exampleEn} lang="en" onClick={() => onExampleTap(t.key, j)} data-word-tap={playing || phase === "paused" ? "" : undefined}>
                                 <ExampleLine frameEn={t.frameEn} fills={ex.fills} />
                               </p>
                               <button type="button" className={s.speak} onClick={() => speak(ex.en.trim(), "en-US")} aria-label={`예문 ${j + 1} 듣기`} title="듣기">

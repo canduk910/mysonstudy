@@ -35,7 +35,9 @@ import {
   type VocabRelated,
 } from "@/lib/ai/english/vocabbook-schemas";
 import { lockBodyScroll } from "@/lib/scroll-lock";
-import { prefetchSpeech, speak, speakSequence, stopSpeaking } from "@/lib/speech";
+import { prefetchSpeech, speak, speakQueue, stopSpeaking } from "@/lib/speech";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek } from "@/components/use-queue-seek";
 import type { VocabAddWordResponse } from "@/lib/vocab-add-word-contract";
 import type { VocabEnrichResponse } from "@/lib/vocab-enrich-contract";
 import type {
@@ -592,7 +594,8 @@ function VocabCard({
  *
  * - 드래그(pointer): pointerdown에서 시작 토큰을 잡고 setPointerCapture. pointermove에서
  *   elementFromPoint로 지금 손가락 밑 토큰을 찾아 시작~현재를 하이라이트. pointerup에서 그 구간을
- *   speakSequence(공백으로 이어 붙여 utterance 1개)로 읽는다.
+ *   공백으로 이어 붙인 **한 조각** speakQueue로 읽는다(speakSequence와 같은 글자·캐시 키 — 단어마다 끊으면 로봇처럼 들린다).
+ *   읽는 동안 ⏪/⏩(SPEC §15-7)로 그 조각 안을 옮긴다 — 앞으로 넘기면 끝, 처음보다 앞이면 처음부터.
  * - 키보드: 토큰은 <button>이라 포커스 가능. Enter/Space로 나는 click은 detail===0 이라 pointer가
  *   만든 click(detail>=1)과 구분된다 — 키보드 클릭만 여기서 처리한다(마우스·터치는 pointerup이 이미 처리).
  *   그냥 클릭=한 단어, shift+클릭=직전 클릭(anchor)부터 범위.
@@ -606,6 +609,51 @@ function ExampleReadAlong({ en }: { en: string }) {
   const anchorRef = useRef<number | null>(null);
   // 현재 하이라이트 구간 [lo, hi] (읽은 뒤에도 남겨 아이가 무엇을 들었는지 보이게)
   const [range, setRange] = useState<[number, number] | null>(null);
+  // 범위 읽기 큐(§15-7) — 읽는 중이면 그 글자
+  const [rangeText, setRangeText] = useState<string | null>(null);
+  /** 범위 읽기가 실제로 소리 나는 중인가 — 합성 대기 중엔 ⏪/⏩를 끈다(대기 중 ⏪ = 같은 합성 취소·재요청, QA P3-7) */
+  const [rangeSounding, setRangeSounding] = useState(false);
+  const rangeRunRef = useRef(0);
+  const rangeStopRef = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      rangeRunRef.current += 1;
+      rangeStopRef.current?.();
+      rangeStopRef.current = null;
+    },
+    [],
+  );
+  /** ⚠️ 탭(pointerup) 안에서 동기로 */
+  function playRangeText(text: string) {
+    const run = ++rangeRunRef.current;
+    setRangeText(text);
+    setRangeSounding(false);
+    const stop = speakQueue([{ text, lang: "en-US" }], {
+      onSound: () => {
+        if (rangeRunRef.current === run) setRangeSounding(true);
+      },
+      onEnd: () => {
+        if (rangeRunRef.current !== run) return;
+        rangeStopRef.current = null;
+        setRangeText(null);
+        setRangeSounding(false);
+      },
+    });
+    if (rangeRunRef.current === run) rangeStopRef.current = stop;
+  }
+  const onRangeSeek = useQueueSeek({
+    current: rangeText !== null && rangeSounding ? 0 : null,
+    count: 1,
+    restart: () => {
+      if (rangeText !== null) playRangeText(rangeText);
+    },
+    finish: () => {
+      rangeRunRef.current += 1;
+      rangeStopRef.current?.();
+      rangeStopRef.current = null;
+      setRangeText(null);
+    },
+  });
 
   function tokenIndexFrom(el: Element | null): number | null {
     const btn = el?.closest("[data-ti]");
@@ -671,37 +719,44 @@ function ExampleReadAlong({ en }: { en: string }) {
     const lo = Math.min(a, b);
     const hi = Math.max(a, b);
     setRange([lo, hi]);
-    speakSequence(tokens.slice(lo, hi + 1));
+    const sentence = tokens.slice(lo, hi + 1).join(" ").trim();
+    if (sentence) playRangeText(sentence);
   }
 
   function readSingle(idx: number) {
     setRange([idx, idx]);
     anchorRef.current = idx;
+    rangeRunRef.current += 1; // 단발 🔊가 범위 큐를 끊는다 — 옛 onEnd는 무시하고 줄을 닫는다
+    rangeStopRef.current = null;
+    setRangeText(null);
     speak(tokens[idx]);
   }
 
   return (
-    <p
-      ref={containerRef}
-      className={`t-vocab-example ${s.exampleText} ${s.tokenSurface}`}
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-      onClick={onClick}
-    >
-      {tokens.map((tok, i) => (
-        <span key={i}>
-          {i > 0 ? " " : null}
-          <button
-            type="button"
-            data-ti={i}
-            className={`${s.token} ${range && i >= range[0] && i <= range[1] ? s.tokenActive : ""}`}
-          >
-            {tok}
-          </button>
-        </span>
-      ))}
-    </p>
+    <>
+      <p
+        ref={containerRef}
+        className={`t-vocab-example ${s.exampleText} ${s.tokenSurface}`}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onClick={onClick}
+      >
+        {tokens.map((tok, i) => (
+          <span key={i}>
+            {i > 0 ? " " : null}
+            <button
+              type="button"
+              data-ti={i}
+              className={`${s.token} ${range && i >= range[0] && i <= range[1] ? s.tokenActive : ""}`}
+            >
+              {tok}
+            </button>
+          </span>
+        ))}
+      </p>
+      {rangeText !== null ? <SeekBar onSeek={onRangeSeek} disabled={!rangeSounding} className="mt-1" testId="vocab-range-seek" /> : null}
+    </>
   );
 }
 

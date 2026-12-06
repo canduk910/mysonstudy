@@ -447,6 +447,11 @@ let currentAudioUrl: string | null = null;
 /** 현재 재생을 "정상 정지"로 끝내는 콜백(취소 시 대기 중 Promise를 매달지 않고 풀어 준다). */
 let currentPlayStop: (() => void) | null = null;
 /**
+ * 지금 도는 **큐** 클라우드 조각 안에서 위치를 옮기는 통로(§15-7-3 — `currentPlayStop`처럼 playBlob이 걸고 끝나면 비운다).
+ * 큐 조각(재생 안전 타임아웃 `cap`이 있는 재생)만 건다 — 단발 speak()에는 없다. `seekCurrentQueueItem`이 부른다.
+ */
+let currentQueueSeek: ((deltaSec: number) => QueueSeekResult) | null = null;
+/**
  * 재생 세대 토큰. speak()/취소 때마다 증가한다. 비동기(합성·재생) 도중 새 speak가 오면 옛 작업은
  * 자기 토큰이 낡은 걸 보고 스스로 물러난다 — 오디오 겹침·엉뚱한 폴백을 막는다(§16-3 연타 방지).
  */
@@ -771,12 +776,15 @@ async function replayFresh(
   signal: AbortSignal | undefined,
   cap: { fallbackMs: number; slackMs: number } | undefined,
   onStart: () => void,
+  startFrac?: number,
+  startLeadSec = 0,
 ): Promise<void> {
   const blob = await waitWithTimeout(getAudioBlob(text, lang, speed, signal, trace, true), queueTiming.fetchMs);
   if (token !== playToken) return;
   trace.stage = "play";
   try {
-    await playBlob(blob, token, queueAudio ?? undefined, cap, onStart);
+    // 단어 탭 시작 위치(§15-7-4)는 자가 치유 재생에도 그대로 — 캐시가 깨졌다고 문장 처음으로 돌아가지 않게
+    await playBlob(blob, token, queueAudio ?? undefined, cap, onStart, startFrac, startLeadSec);
   } catch (e) {
     if (token === playToken && isMediaSourceFailure(e)) forgetCachedAudio(`${lang}:${speed}:${text}`);
     throw e;
@@ -795,6 +803,9 @@ async function replayFresh(
  * 끝난 것으로 본다(resolve → 다음 조각). 생략하면(speak() 경로) 상한 없음.
  *
  * `onStart`(선택, 진단용): play()가 실제로 시작됐을 때 한 번(이미 취소됐으면 부르지 않는다).
+ *
+ * `startFrac`·`startLeadSec`(선택, 큐 첫 조각 — §15-7-3): 길이를 안 뒤 `길이 × frac − lead`로 옮긴다(그동안 음소거). 실패하면 처음부터.
+ * `seekable`(기본 true): `cap`이 있는 재생에 조각 안 이동 통로(`currentQueueSeek`)를 건다. 쉼 무음 조각은 false.
  */
 function playBlob(
   blob: Blob,
@@ -802,6 +813,9 @@ function playBlob(
   el?: HTMLAudioElement,
   cap?: { fallbackMs: number; slackMs: number },
   onStart?: () => void,
+  startFrac?: number,
+  startLeadSec = 0,
+  seekable = true,
 ): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let url: string;
@@ -837,10 +851,25 @@ function playBlob(
     let settled = false;
     let started = false; // 이번 play()가 실제로 시작됐는가(소스 교체로 생긴 낡은 pause 이벤트를 걸러 낸다)
     let capTimer: ReturnType<typeof setTimeout> | undefined;
+    /** 시작 위치(§15-7-3 startOffsetFrac) — 0 < f < 1일 때만. 길이를 안 뒤 옮기고, 그동안은 소리를 죽여 둔다(처음 몇 ms가 새지 않게). */
+    const frac = typeof startFrac === "number" && Number.isFinite(startFrac) && startFrac > 0 && startFrac < 1 ? startFrac : null;
+    let muted = false;
+    const unmute = () => {
+      if (!muted) return;
+      muted = false;
+      try {
+        audio.muted = false;
+      } catch {
+        /* noop */
+      }
+    };
+    let seekFn: ((deltaSec: number) => QueueSeekResult) | null = null;
     const finish = (act: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(capTimer);
+      unmute(); // 재사용 요소 — 다음 조각에 음소거가 남지 않게
+      if (seekFn && currentQueueSeek === seekFn) currentQueueSeek = null;
       audio.onended = null;
       audio.onerror = null;
       if (el) audio.onpause = null;
@@ -897,8 +926,39 @@ function playBlob(
         finish(() => resolve());
       }, ms);
     };
+    // 큐 조각 안 이동 통로(§15-7-3). 시작 전·길이 모름이면 "unseekable", 목표가 0 아래·길이 위면 아무것도 바꾸지 않고 알린다.
+    // 옮겼으면 재생 안전 타임아웃을 **남은 길이 + 여유**로 다시 건다(뒤로 옮겼는데 옛 상한이 소리를 끊지 않게).
+    // currentTime 대입 예외는 미디어 오류가 아니다 — 캐시 삭제·재합성으로 가지 않게 "unseekable"로만 알린다.
+    if (cap && seekable) {
+      const capSlack = cap.slackMs;
+      seekFn = (deltaSec: number): QueueSeekResult => {
+        if (settled || !started || token !== playToken) return "unseekable";
+        const d = audio.duration;
+        if (!Number.isFinite(d) || d <= 0) return "unseekable";
+        const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+        const target = cur + deltaSec;
+        if (target < 0) return "before";
+        if (target > d) return "after";
+        try {
+          audio.currentTime = target;
+        } catch {
+          return "unseekable";
+        }
+        armCap(Math.max(0, d - target) * 1000 + capSlack);
+        return "moved";
+      };
+      currentQueueSeek = seekFn;
+    }
     // play()가 시작도 끝도 안 하고 매달려도 풀리게 먼저 추정 상한을 건다. 시작되고 길이를 알면 그 길이로 다시 건다.
     if (cap) armCap(cap.fallbackMs);
+    if (frac !== null) {
+      try {
+        audio.muted = true;
+        muted = true;
+      } catch {
+        /* 음소거를 못 해도 위치 이동은 한다 */
+      }
+    }
     void audio.play().then(
       () => {
         started = true;
@@ -910,7 +970,19 @@ function playBlob(
           }
         }
         const d = audio.duration;
-        if (cap && !settled && Number.isFinite(d) && d > 0) armCap(d * 1000 + cap.slackMs);
+        let remainSec = d;
+        if (frac !== null && !settled && Number.isFinite(d) && d > 0) {
+          // 시작 위치 — 실패하면 처음부터(조용히)
+          try {
+            const at = Math.max(0, d * frac - (Number.isFinite(startLeadSec) && startLeadSec > 0 ? startLeadSec : 0));
+            audio.currentTime = at;
+            remainSec = d - at;
+          } catch {
+            /* 처음부터 */
+          }
+        }
+        unmute();
+        if (cap && !settled && Number.isFinite(d) && d > 0) armCap(remainSec * 1000 + cap.slackMs);
       },
       (e) => {
         // 큐 요소의 play()가 AbortError로 끊겼다 = 시작 직전에 누가 멈췄다(우리 취소는 finish가 먼저 settled를 세운다).
@@ -1339,6 +1411,11 @@ export interface SpeakQueueHandlers {
    * `onItem` 또는 `onEnd`로 끝난다(화면의 "🗣️ 따라 말해 보세요" 표시). `pauseAfterMs`가 없는 조각에는 오지 않는다(하위 호환 추가).
    */
   onPause?: (index: number, ms: number) => void;
+  /**
+   * 조각 `index`가 **실제로 소리 나기 시작할 때** 한 번(클라우드 = play() 성공, 기기 = 발화 직전). `onItem`은 합성 대기 전에 오므로
+   * "합성 대기 중"과 "재생 중"을 가르려면 이것을 본다(§15-7 ⏪/⏩를 대기 중 끄기). 하위 호환 추가 — 안 넘기면 아무 일도 없다.
+   */
+  onSound?: (index: number) => void;
 }
 
 /**
@@ -1603,7 +1680,8 @@ async function playQueuePause(ms: number, token: number): Promise<void> {
   if (el) {
     const wav = pauseWav(ms);
     try {
-      await playBlob(wav.blob, token, el, { fallbackMs: wav.ms + queueTiming.playSlackMs, slackMs: queueTiming.playSlackMs });
+      // 쉼 무음 조각은 옮길 수 없다(seekable false — ⏪/⏩는 "unseekable"로 화면이 앞/뒤 조각을 다시 건다, §15-7-3)
+      await playBlob(wav.blob, token, el, { fallbackMs: wav.ms + queueTiming.playSlackMs, slackMs: queueTiming.playSlackMs }, undefined, undefined, 0, false);
       return;
     } catch {
       if (token !== playToken) return;
@@ -1680,7 +1758,38 @@ function waitWithTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
  *   조각(못 틀면 타이머) → 다음 조각. stop·새 재생·`stopSpeaking()`·외부 pause가 쉼을 즉시 끊는다(onEnd는 지금처럼 동기로).
  *   칸이 없는 조각은 예전 경로 그대로다. 잠금 화면 조작(Media Session)은 큐가 걸지 않는다 — 쓰는 플레이어가 `lib/media-session.ts`로.
  */
-export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers = {}): () => void {
+/**
+ * 큐 조각 안 이동 결과(§15-7-3). "moved"만 무언가를 바꿨다 — 나머지 넷은 아무것도 바꾸지 않는다:
+ * "before"(목표가 조각 처음보다 앞) · "after"(조각 끝보다 뒤) · "unseekable"(기기 음성·쉼·합성 대기·길이 모름) · "none"(도는 큐 없음).
+ * 경계를 넘는 처리는 화면 몫이다 — 실행 번호를 올리고 그 인덱스부터 새 speakQueue를 탭 안에서 동기로(`components/use-queue-seek.ts` `seekQueue` + `lib/seek.ts` `planQueueSeek`).
+ */
+export type QueueSeekResult = "moved" | "before" | "after" | "unseekable" | "none";
+
+/**
+ * 지금 도는 큐의 클라우드 조각 안에서 `deltaSec`초 옮긴다(§15-7-3 혼합안 — 큐 **안에서** 조각을 건너뛰지 않는다:
+ * 소리를 멈추면 "냈음"·쉼·외부 정지 판정이 조각 종류마다 엇갈린다). 재생 상태는 바꾸지 않는다.
+ */
+export function seekCurrentQueueItem(deltaSec: number): QueueSeekResult {
+  if (!activeQueueEnd) return "none";
+  if (!Number.isFinite(deltaSec)) return "unseekable";
+  const fn = currentQueueSeek;
+  if (!fn) return "unseekable";
+  return fn(deltaSec);
+}
+
+/**
+ * speakQueue 셋째 인자(§15-7-3, 하위 호환 추가 — 생략하면 예전과 같다).
+ * - `startIndex`: 이 인덱스부터 읽는다. onItem·onPause의 인덱스는 **원래 번호**다(화면이 slice + 더하기 하던 것을 대신).
+ * - `startOffsetFrac`: 첫 조각이 클라우드로 날 때 시작 위치(0~1, 길이를 안 뒤 옮긴다 — 실패하면 처음부터). 기기 음성은 무시.
+ * - `startLeadSec`: 시작 위치를 이만큼 앞당긴다(단어 탭 — 단어 머리가 잘리지 않게 0.3초, `lib/word-seek.ts`). 0 아래로는 안 간다.
+ */
+export interface SpeakQueueOptions {
+  startIndex?: number;
+  startOffsetFrac?: number;
+  startLeadSec?: number;
+}
+
+export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers = {}, opts?: SpeakQueueOptions): () => void {
   // 입력을 다시 만든다 — 쉼 칸(pauseAfterMs)도 **함께 옮긴다**. 빠뜨리면 쉼이 조용히 사라지고 다른 검증은 모두 통과한다
   // (toeic.md §12-5-2 검토 개선 3 — eval:speech "칸 보존"이 잠근다).
   const list: SpeakQueueItem[] = (items ?? []).map((it) => ({
@@ -1764,10 +1873,17 @@ export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers
     }
   };
 
+  const startIndex =
+    typeof opts?.startIndex === "number" && Number.isFinite(opts.startIndex) && opts.startIndex > 0 ? Math.floor(opts.startIndex) : 0;
+  /** 첫 조각(시작 인덱스부터 처음 소리 낼 조각)에만 쓰는 시작 위치 — 한 번 쓰면 비운다 */
+  const startLead = typeof opts?.startLeadSec === "number" && Number.isFinite(opts.startLeadSec) && opts.startLeadSec > 0 ? opts.startLeadSec : 0;
+  let pendingFrac: number | undefined =
+    typeof opts?.startOffsetFrac === "number" && opts.startOffsetFrac > 0 && opts.startOffsetFrac < 1 ? opts.startOffsetFrac : undefined;
+
   void (async () => {
     let completed = false;
     try {
-      for (let i = 0; i < list.length; i++) {
+      for (let i = startIndex; i < list.length; i++) {
         if (!alive()) return;
         const it = list[i];
         if (!it.text) continue; // 공백 조각은 건너뛰되 인덱스는 보존
@@ -1777,6 +1893,8 @@ export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers
         let sounded = false;
         /** 이 조각의 실제 말 속도 배율 — 조각 뒤 쉼을 나눈다(클라우드로 났으면 그 speed, 아니면 기기 배율). */
         let factor = 1;
+        const itemFrac = pendingFrac;
+        pendingFrac = undefined;
         if (isCloud(it)) {
           const speed = cloudSpeed();
           const key = keyOf(it.text, it.lang, speed);
@@ -1786,7 +1904,10 @@ export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers
           /** 자가 치유(캐시 오디오 손상 → 새로 받음, 1회)를 했으면 그 재시도의 단계 — 진단이 이 단계를 적는다. */
           let healTrace: { stage: TtsPlaybackStage } | null = null;
           const cap = { fallbackMs: estimateSpeechMs(it.text, getTtsRate()), slackMs: queueTiming.playSlackMs };
-          const onStart = () => noteCloudResult(it.lang, healTrace ? DIAG_HEALED : DIAG_OK);
+          const onStart = () => {
+            noteCloudResult(it.lang, healTrace ? DIAG_HEALED : DIAG_OK);
+            if (handlers.onSound) call(() => handlers.onSound?.(i));
+          };
           try {
             // 대기 타임아웃은 **지금**(이 조각을 기다리기 시작한 때)부터 잰다(§18-2).
             const blob = await waitWithTimeout(req, queueTiming.fetchMs);
@@ -1795,7 +1916,7 @@ export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers
             void lookAhead(i + 1);
             playing = true;
             try {
-              await playBlob(blob, token, queueAudio ?? undefined, cap, onStart);
+              await playBlob(blob, token, queueAudio ?? undefined, cap, onStart, itemFrac, itemFrac !== undefined ? startLead : 0);
             } catch (e) {
               if (!alive() || !isMediaSourceFailure(e)) throw e;
               // 단발(playViaCloud)과 같은 자가 치유 — 못 트는 오디오는 두 캐시와 큐 로컬 표에서 빼고, 캐시에서 왔으면 한 번 새로 받는다.
@@ -1803,7 +1924,7 @@ export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers
               if (pending.get(key) === req) pending.delete(key);
               if (!fromCache) throw e;
               healTrace = { stage: "synth" };
-              await replayFresh(it.text, it.lang, speed, token, healTrace, ac.signal, cap, onStart);
+              await replayFresh(it.text, it.lang, speed, token, healTrace, ac.signal, cap, onStart, itemFrac, itemFrac !== undefined ? startLead : 0);
             }
             sounded = true;
             factor = speed;
@@ -1832,6 +1953,10 @@ export function speakQueue(items: SpeakQueueItem[], handlers: SpeakQueueHandlers
         if (!sounded) {
           void lookAhead(i + 1);
           factor = deviceSpeedFactor(); // 발화가 쓰는 rate(getTtsRate)와 같은 순간에 읽는다
+          if (handlers.onSound) {
+            call(() => handlers.onSound?.(i));
+            if (!alive()) return;
+          }
           sounded = await speakDeviceAwait(it.text, it.lang, token);
           if (!alive()) return;
         }

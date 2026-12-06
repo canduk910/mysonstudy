@@ -179,6 +179,23 @@
 
 .chapterTools {
   margin: 12px 0 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+/* 전체 읽기 중 단일 탭 안내(§15-7) */
+.readHint {
+  width: 100%;
+  margin: 0;
+  font-size: var(--fs-meta-chip);
+  color: var(--ink-3);
+}
+/* 전체 읽기가 지금 읽는 문장 */
+.sentenceActive {
+  background: var(--accent-soft);
+  border-radius: var(--radius-box);
+  box-shadow: 0 0 0 6px var(--accent-soft); /* 칸을 밀지 않고 여백까지 칠한다 */
 }
 .readAllBtn {
   font-size: var(--fs-meta-chip);

@@ -13,9 +13,10 @@ import { useEffect, useRef, useState } from "react";
 import type { EnTalkSentence } from "@/lib/en-talk-plan";
 import { EN_TALK_SHADOW_DEFAULT_REPEAT, EN_TALK_SHADOW_REPEATS, buildEnTalkShadowSteps } from "@/lib/en-talk-plan";
 import { bindMediaSession, setMediaSessionPlaybackState } from "@/lib/media-session";
-import { speakQueue, stopSpeaking, unlockSpeechPlayback } from "@/lib/speech";
+import { seekCurrentQueueItem, speakQueue, stopSpeaking, unlockSpeechPlayback } from "@/lib/speech";
+import { planQueueSeek } from "@/lib/seek";
 import { pauseAllMedia } from "@/components/ja-daily-media";
-import { playSegment, playSilence, primeAudioElement } from "@/components/en-talk-audio";
+import { playSegment, playSilence, primeAudioElement, type SegmentSeekCtl } from "@/components/en-talk-audio";
 
 const REPEAT_KEY = "en-talk-shadow-repeat";
 
@@ -67,6 +68,9 @@ export function useEnTalkShadow(sentences: readonly EnTalkSentence[], urls: Reco
   const unbindRef = useRef<(() => void) | null>(null);
   const inputRef = useRef({ sentences, urls, repeat });
   inputRef.current = { sentences, urls, repeat };
+  /** ⏪/⏩(§15-7-3) — 지금 단계가 무엇으로 소리 나는가(원음 구간·합성·쉼)와 구간 안 이동 통로 */
+  const phaseRef = useRef<"seg" | "speak" | "silence" | null>(null);
+  const segCtlRef = useRef<SegmentSeekCtl>({ seek: null });
 
   function el(): HTMLAudioElement {
     if (!elRef.current) {
@@ -115,16 +119,20 @@ export function useEnTalkShadow(sentences: readonly EnTalkSentence[], urls: Reco
       setShadow({ sentence: st.sentence, step: i, state: "playing", cue: false, rep: st.kind === "en" ? st.rep : null });
       let ok: boolean;
       if (st.kind === "ko") {
+        phaseRef.current = "speak";
         ok = await speakOne(st.text, "ko-KR", undefined, () => undefined, (s) => (speakStopRef.current = s));
       } else {
         const url = st.clip ? (us[st.clip.track] ?? null) : null;
         if (st.clip && url) {
-          ok = await playSegment(el(), url, st.clip, alive);
+          phaseRef.current = "seg";
+          ok = await playSegment(el(), url, st.clip, alive, undefined, segCtlRef.current);
           if (ok && alive()) {
+            phaseRef.current = "silence";
             setShadow((s) => (s ? { ...s, cue: true } : s));
             ok = await playSilence(el(), st.pauseMs, alive);
           }
         } else {
+          phaseRef.current = "speak";
           ok = await speakOne(st.text, "en-US", st.pauseMs, () => alive() && setShadow((s) => (s ? { ...s, cue: true } : s)), (s) => (speakStopRef.current = s));
         }
       }
@@ -192,7 +200,42 @@ export function useEnTalkShadow(sentences: readonly EnTalkSentence[], urls: Reco
     setMediaSessionPlaybackState("none");
   }
 
-  return { shadow, start, pause, resume, stop, stepCount: buildEnTalkShadowSteps(sentences, repeat).length };
+  /**
+   * ⏪/⏩(§15-7-3) — 재생 중일 때만. 원음 구간이면 그 요소 currentTime을 구간 안에서, 합성이면 seekCurrentQueueItem, 쉼이면 옮길 수 없음.
+   * 경계를 넘으면 앞/뒤 단계부터 다시 건다(halt 후 playFrom — 요소는 ▶ 탭에서 이미 깨웠다). 마지막 단계에서 ⏩ = 끝(stop).
+   * 잠금 화면에는 걸지 않는다(⏸/▶ 보존).
+   */
+  function seek(deltaSec: number) {
+    const s = shadowRef.current;
+    if (!s || s.state !== "playing") return;
+    const steps = buildEnTalkShadowSteps(inputRef.current.sentences, inputRef.current.repeat);
+    const ph = phaseRef.current;
+    const r = ph === "seg" ? (segCtlRef.current.seek?.(deltaSec) ?? "unseekable") : ph === "speak" ? seekCurrentQueueItem(deltaSec) : "unseekable";
+    const plan = planQueueSeek(r, deltaSec, s.step, steps.length);
+    if (plan.kind === "restart") {
+      halt();
+      void playFrom(plan.index);
+    } else if (plan.kind === "finish") stop();
+  }
+
+  /** 문장 탭(§15-7-4) — 따라 말하기가 재생 중·일시정지면 그 문장부터. 아무것도 안 돌면 false(화면은 기존 동작) */
+  function jumpToSentence(sentence: number): boolean {
+    const s = shadowRef.current;
+    if (!s) return false;
+    const steps = buildEnTalkShadowSteps(inputRef.current.sentences, inputRef.current.repeat);
+    const idx = steps.findIndex((st) => st.sentence === sentence);
+    if (idx < 0) return false;
+    halt();
+    if (s.state !== "playing") {
+      pauseAllMedia();
+      unlockSpeechPlayback();
+      primeAudioElement(el());
+    }
+    void playFrom(idx);
+    return true;
+  }
+
+  return { shadow, start, pause, resume, stop, seek, jumpToSentence, stepCount: buildEnTalkShadowSteps(sentences, repeat).length };
 }
 
 export function EnTalkRepeatSelect({ repeat, onChange }: { repeat: number; onChange: (v: number) => void }) {

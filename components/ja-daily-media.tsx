@@ -11,10 +11,13 @@
  *   원음과 합성 음성이 겹치지 않게 재생 시작 때 서로를 멈춘다.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import { getJaAudioTrack } from "@/lib/ja-audio-store";
 import { RecordingPlayer } from "@/components/recording-player";
 import { speakQueue, stopSpeaking, unlockSpeechPlayback, type SpeakQueueItem } from "@/lib/speech";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC } from "@/lib/word-seek";
 
 /** 화면의 모든 <audio>를 멈춘다(원음끼리·원음과 합성 음성이 겹치지 않게). except는 남긴다 */
 export function pauseAllMedia(except?: HTMLMediaElement | null): void {
@@ -78,17 +81,97 @@ export function NoAudioChip() {
   );
 }
 
+/** 합성 이어 읽기 손잡이(§15-7-4 ①) — 화면의 줄 탭이 "이어 읽기가 도는 중이면 그 줄로 이동"을 하려고 쥔다 */
+export interface JaDailyAudioCtl {
+  /** 합성 이어 읽기가 재생 중인가 */
+  synthOn: () => boolean;
+  /** fallback의 `line`번째 줄부터(빈 줄은 건너뛴 번호로 옮긴다), `frac`이면 그 줄 안 그 자리부터. ⚠️ 탭 핸들러 안에서 동기로 */
+  jumpSynth: (line: number, frac?: number) => void;
+}
+
 /**
  * 원음 ▶ 또는 합성 음성 이어 읽기. url: undefined = 읽는 중, null = 원음 없음.
  * fallback: 원음이 없을 때 읽을 일본어 조각들(비면 버튼을 그리지 않는다).
+ * ctlRef: 합성 이어 읽기 손잡이를 받을 ref(언마운트 때 null로 되돌린다).
  */
-export function JaDailyAudio({ url, fallback, label = "원음" }: { url: string | null | undefined; fallback: readonly string[]; label?: string }) {
+export function JaDailyAudio({
+  url,
+  fallback,
+  label = "원음",
+  ctlRef,
+}: {
+  url: string | null | undefined;
+  fallback: readonly string[];
+  label?: string;
+  ctlRef?: MutableRefObject<JaDailyAudioCtl | null>;
+}) {
   const [synth, setSynth] = useState(false);
+  /** 합성 이어 읽기의 지금 조각(⏪/⏩ — §15-7) */
+  const [at, setAt] = useState<number | null>(null);
   const stopRef = useRef<(() => void) | null>(null);
+  const itemsRef = useRef<SpeakQueueItem[]>([]);
+  /** fallback 줄 번호 → items 번호(빈 줄은 -1) */
+  const lineToItemRef = useRef<number[]>([]);
+  const synthRef = useRef(false);
+  const runRef = useRef(0);
+  /** 원음 없을 때 합성 이어 읽기 — `from`부터(`frac`이면 그 조각 안 그 자리부터). ⚠️ 탭 핸들러 안에서 동기로. 실행 번호로 옛 큐의 onEnd를 무시한다 */
+  const startSynth = (from: number, frac?: number) => {
+    const items = itemsRef.current;
+    if (from >= items.length) return;
+    pauseAllMedia();
+    unlockSpeechPlayback();
+    const run = ++runRef.current;
+    synthRef.current = true;
+    setSynth(true);
+    setAt(null);
+    const stop = speakQueue(
+      items,
+      {
+        onItem: (i) => {
+          if (runRef.current === run) setAt(i);
+        },
+        onEnd: () => {
+          if (runRef.current !== run) return;
+          stopRef.current = null;
+          synthRef.current = false;
+          setSynth(false);
+          setAt(null);
+        },
+      },
+      frac && frac > 0 ? { startIndex: from, startOffsetFrac: frac, startLeadSec: WORD_SEEK_LEAD_SEC } : { startIndex: from },
+    );
+    if (runRef.current === run) stopRef.current = stop;
+  };
+  const stopSynth = () => {
+    runRef.current += 1;
+    stopRef.current?.();
+    stopRef.current = null;
+    synthRef.current = false;
+    setSynth(false);
+    setAt(null);
+  };
+  const onSeek = useQueueSeek({
+    current: synth ? at : null,
+    count: itemsRef.current.length,
+    restart: (i) => startSynth(i),
+    finish: stopSynth,
+  });
+  // 손잡이는 매 렌더 최신 함수로(startSynth가 지금 items를 읽는다)
+  const ctl: JaDailyAudioCtl = {
+    synthOn: () => synthRef.current,
+    jumpSynth: (line, frac) => {
+      const i = lineToItemRef.current[line] ?? -1;
+      if (i >= 0) startSynth(i, frac);
+    },
+  };
+  if (ctlRef) ctlRef.current = ctl;
   useEffect(
     () => () => {
+      runRef.current += 1;
       stopRef.current?.();
       stopRef.current = null;
+      synthRef.current = false;
+      if (ctlRef) ctlRef.current = null;
     },
     [],
   );
@@ -108,7 +191,15 @@ export function JaDailyAudio({ url, fallback, label = "원음" }: { url: string 
       />
     );
   }
-  const items: SpeakQueueItem[] = fallback.map((t) => t.trim()).filter(Boolean).map((text) => ({ text, lang: "ja-JP" }));
+  const items: SpeakQueueItem[] = [];
+  const lineToItem: number[] = [];
+  for (const raw of fallback) {
+    const text = raw.trim();
+    lineToItem.push(text ? items.length : -1);
+    if (text) items.push({ text, lang: "ja-JP" });
+  }
+  itemsRef.current = items;
+  lineToItemRef.current = lineToItem;
   return (
     <div className="flex flex-wrap items-center gap-2">
       <NoAudioChip />
@@ -119,25 +210,16 @@ export function JaDailyAudio({ url, fallback, label = "원음" }: { url: string 
           data-testid="ja-daily-synth"
           onClick={() => {
             if (synth) {
-              stopRef.current?.();
-              stopRef.current = null;
-              setSynth(false);
+              stopSynth();
               return;
             }
-            pauseAllMedia();
-            unlockSpeechPlayback();
-            setSynth(true);
-            stopRef.current = speakQueue(items, {
-              onEnd: () => {
-                stopRef.current = null;
-                setSynth(false);
-              },
-            });
+            startSynth(0);
           }}
         >
           {synth ? "⏹ 멈추기" : "▶ 합성 음성으로 듣기"}
         </button>
       ) : null}
+      {synth ? <SeekBar onSeek={onSeek} disabled={at === null} className="w-full" testId="ja-daily-synth-seek" /> : null}
     </div>
   );
 }

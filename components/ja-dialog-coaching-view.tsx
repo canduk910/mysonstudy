@@ -12,8 +12,11 @@
  */
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import JaRuby from "@/components/ja-ruby";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek, wordTapTarget } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC } from "@/lib/word-seek";
 import TtsEngineControl from "@/components/tts-engine-control";
 import TtsSpeedControl from "@/components/tts-speed-control";
 import { buildCoachingScript, coachingJaTexts, type ScriptSection } from "@/lib/ja-coaching-script";
@@ -145,16 +148,16 @@ export default function JaDialogCoachingView({
    * start번째 조각부터 이어 듣기. ⚠️ **onClick 안에서 동기로** 부른다(await·setTimeout 금지) —
    * speakQueue가 첫 await 전에 iOS 재생 잠금을 풀어야 한다.
    */
-  function startFrom(start: number) {
+  function startFrom(start: number, frac?: number) {
     if (start < 0 || start >= script.length) return;
     const run = ++runRef.current;
     const key = scriptKey;
     stopRef.current = null; // 옛 큐는 speakQueue 안에서 끊긴다(옛 onEnd는 실행 번호로 무시)
     const stop = speakQueue(
-      script.slice(start).map((p) => ({ text: p.text, lang: p.lang })),
+      script.map((p) => ({ text: p.text, lang: p.lang })),
       {
         onItem: (i) => {
-          if (runRef.current === run) setPlaying({ key, index: start + i });
+          if (runRef.current === run) setPlaying({ key, index: i });
         },
         onEnd: () => {
           if (runRef.current !== run) return;
@@ -162,6 +165,8 @@ export default function JaDialogCoachingView({
           setPlaying(null);
         },
       },
+      // §15-7: 원래 번호 그대로(startIndex) · 단어 탭이면 첫 조각 안 비율(클라우드 조각만 — 기기 음성은 그 문장 처음)
+      { startIndex: start, startOffsetFrac: frac, startLeadSec: frac ? WORD_SEEK_LEAD_SEC : 0 },
     );
     if (runRef.current === run) stopRef.current = stop;
     // 소리 설정을 연 채 재생을 시작하면 접는다 — 커진 sticky 바가 따라가는 카드를 덮지 않게(재생 중 다시 열 수 있다).
@@ -171,6 +176,27 @@ export default function JaDialogCoachingView({
   function stopPlayback() {
     haltQueue(runRef, stopRef);
     setPlaying(null);
+  }
+
+  const onSeek = useQueueSeek({ current: cur, count: script.length, restart: (i) => startFrom(i), finish: () => stopPlayback() });
+
+  /**
+   * 해설 문장 탭(§15-7-4) — 이어 듣기가 도는 중일 때만 그 문장 조각부터. 일본어는 줄 단위(띄어쓰기가 없다 — 줄 안 비율로 추정),
+   * 한국어 설명은 단어 단위. 그 카드(섹션·항목)의 같은 언어 조각에서 찾는다.
+   */
+  function onLineTap(e: ReactMouseEvent<HTMLElement>, sec: ScriptSection, item: number, lang: "ja-JP" | "ko-KR") {
+    if (cur == null) return;
+    const shown = (e.currentTarget.textContent ?? "").replace(/\s+/g, "");
+    let idx: number[] = [];
+    script.forEach((p, i) => {
+      if (p.section === sec && p.item === item && p.lang === lang) idx.push(i);
+    });
+    // 고칠 점은 원문·고친 문장이 같은 카드 — 탭한 줄 글자를 담은 조각으로 좁힌다
+    const narrowed = idx.filter((i) => shown.includes(script[i].text.replace(/\s+/g, "")) || script[i].text.replace(/\s+/g, "").includes(shown));
+    if (narrowed.length > 0 && lang === "ja-JP") idx = narrowed;
+    const hit = wordTapTarget(e, idx.map((i) => script[i].text), lang);
+    if (!hit) return;
+    startFrom(idx[hit.piece], hit.frac || undefined);
   }
 
   const isActive = (sec: ScriptSection, item: number) => curPiece?.section === sec && curPiece.item === item;
@@ -240,6 +266,7 @@ export default function JaDialogCoachingView({
           <span className={s.progress} aria-live="polite">
             {cur != null ? `${cur + 1} / ${script.length}` : ""}
           </span>
+          <SeekBar onSeek={onSeek} disabled={cur == null} testId="coach-seek" />
           <details className={s.settings} ref={settingsRef}>
             <summary className={s.settingsSummary}>⚙️ 소리 설정</summary>
             <div className={s.settingsBody}>
@@ -255,7 +282,9 @@ export default function JaDialogCoachingView({
       {coaching.summaryKo && (
         <section className={`${s.summary} ${isActive("summary", 0) ? s.active : ""}`} data-sec="summary" data-item="0">
           {sectionHead("summary")}
-          <p className={s.summaryText}>{coaching.summaryKo}</p>
+          <p className={s.summaryText} onClick={(e) => onLineTap(e, "summary", 0, "ko-KR")} data-word-tap={cur != null ? "" : undefined}>
+            {coaching.summaryKo}
+          </p>
         </section>
       )}
 
@@ -266,12 +295,14 @@ export default function JaDialogCoachingView({
             {coaching.goods.map((g, i) => (
               <li key={i} className={`${s.good} ${isActive("goods", i) ? s.active : ""}`} data-sec="goods" data-item={i}>
                 <div className={s.jaRow}>
-                  <span className={s.quote} lang="ja">
+                  <span className={s.quote} lang="ja" onClick={(e) => onLineTap(e, "goods", i, "ja-JP")} data-word-tap={cur != null ? "" : undefined}>
                     {g.quoteJa}
                   </span>
                   {jaSpeak(g.quoteJa)}
                 </div>
-                <span className={s.why}>{g.whyKo}</span>
+                <span className={s.why} onClick={(e) => onLineTap(e, "goods", i, "ko-KR")} data-word-tap={cur != null ? "" : undefined}>
+                  {g.whyKo}
+                </span>
               </li>
             ))}
           </ul>
@@ -286,7 +317,7 @@ export default function JaDialogCoachingView({
               <li key={i} className={`${s.fix} ${isActive("fixes", i) ? s.active : ""}`} data-sec="fixes" data-item={i}>
                 {/* 원문(취소선 그대로)과 고친 문장을 귀로 대조할 수 있게 둘 다 🔊 */}
                 <div className={s.jaRow}>
-                  <span className={s.fixOrig} lang="ja">
+                  <span className={s.fixOrig} lang="ja" onClick={(e) => onLineTap(e, "fixes", i, "ja-JP")} data-word-tap={cur != null ? "" : undefined}>
                     {f.originalJa}
                   </span>
                   {jaSpeak(f.originalJa)}
@@ -295,12 +326,14 @@ export default function JaDialogCoachingView({
                   ↓
                 </span>
                 <div className={s.jaRow}>
-                  <span className={s.fixBetter} lang="ja">
+                  <span className={s.fixBetter} lang="ja" onClick={(e) => onLineTap(e, "fixes", i, "ja-JP")} data-word-tap={cur != null ? "" : undefined}>
                     {f.betterJa}
                   </span>
                   {jaSpeak(f.betterJa)}
                 </div>
-                <span className={s.why}>{f.whyKo}</span>
+                <span className={s.why} onClick={(e) => onLineTap(e, "fixes", i, "ko-KR")} data-word-tap={cur != null ? "" : undefined}>
+                  {f.whyKo}
+                </span>
                 {f.grammarKo && <span className={s.grammar}>문법: {f.grammarKo}</span>}
               </li>
             ))}

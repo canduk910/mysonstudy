@@ -17,6 +17,8 @@ import { JA_DAILY_SHADOW_REPEATS, buildJaDailyShadowItems } from "@/lib/ja-daily
 import { bindMediaSession, setMediaSessionPlaybackState } from "@/lib/media-session";
 import { speakQueue, unlockSpeechPlayback } from "@/lib/speech";
 import { pauseAllMedia } from "@/components/ja-daily-media";
+import { SeekBar } from "@/components/seek-bar";
+import { seekQueue } from "@/components/use-queue-seek";
 
 const REPEAT_KEY = "ja-daily-shadow-repeat";
 
@@ -64,6 +66,11 @@ export function useJaDailyShadow(repeat: number) {
   const stopRef = useRef<(() => void) | null>(null);
   const unbindRef = useRef<(() => void) | null>(null);
   const runRef = useRef(0);
+  /** ⏪/⏩(§15-7-3) — 지금 큐(대상·시작 문장·**그 큐를 만든 반복 수**·조각 수)와 지금 조각 번호(재생 중일 때만).
+   *  반복 수는 재생 중에도 바꿀 수 있다 — seek가 지금 반복 수로 조각을 새로 만들면 번호가 다른 문장을 가리키거나 범위를 넘는다
+   *  (Codex review 2 P2). 그래서 경계 재시작은 이 스냅샷의 반복 수로 같은 조각 배열을 다시 만든다. */
+  const queueRef = useRef<{ target: JaDailyShadowTarget; from: number; repeat: number; count: number } | null>(null);
+  const itemAtRef = useRef<number | null>(null);
 
   function stopShadow(unbind: boolean) {
     runRef.current += 1;
@@ -88,19 +95,24 @@ export function useJaDailyShadow(repeat: number) {
     [],
   );
 
-  /** 큐 시작 — ▶ 탭(동기) 또는 잠금 화면 ▶에서 */
-  function playFrom(target: JaDailyShadowTarget, from: number) {
+  /** 큐 시작 — ▶ 탭(동기) 또는 잠금 화면 ▶에서. `item`(§15-7 ⏪/⏩ 경계): 그 문장부터 만든 조각 중 몇 번째부터.
+   *  `rep`: 조각을 만들 반복 수(기본 = 지금 선택값, ⏪/⏩ 경계 재시작은 옛 큐의 값). 범위 검사는 옛 큐를 끊기 **전에** 한다
+   *  — 밖이면 아무것도 안 건드린다("재생 중"인데 무음이 되지 않게). */
+  function playFrom(target: JaDailyShadowTarget, from: number, item = 0, rep: number = repeat) {
+    const items = buildJaDailyShadowItems(target.lines, rep, from);
+    if (items.length === 0 || item < 0 || item >= items.length) return;
     const run = ++runRef.current;
     stopRef.current?.();
-    const items = buildJaDailyShadowItems(target.lines, repeat, from);
-    if (items.length === 0) return;
-    setShadow({ key: target.key, line: items[0].line, state: "playing", cue: false });
+    itemAtRef.current = null;
+    queueRef.current = { target, from, repeat: rep, count: items.length };
+    setShadow({ key: target.key, line: items[item].line, state: "playing", cue: false });
     setMediaSessionPlaybackState("playing");
     stopRef.current = speakQueue(
       items.map(({ text, lang, pauseAfterMs }) => (pauseAfterMs ? { text, lang, pauseAfterMs } : { text, lang })),
       {
         onItem: (i) => {
           if (runRef.current !== run) return;
+          itemAtRef.current = i;
           setShadow({ key: target.key, line: items[i].line, state: "playing", cue: false });
         },
         onPause: () => {
@@ -110,6 +122,7 @@ export function useJaDailyShadow(repeat: number) {
         onEnd: (reason) => {
           if (runRef.current !== run) return;
           stopRef.current = null;
+          itemAtRef.current = null;
           if (reason === "done") {
             unbindRef.current?.();
             unbindRef.current = null;
@@ -121,7 +134,23 @@ export function useJaDailyShadow(repeat: number) {
           }
         },
       },
+      { startIndex: item },
     );
+  }
+
+  /**
+   * ⏪/⏩(§15-7-3) — 따라 말하기가 **재생 중**일 때만. 조각 안이면 그 자리에서, 경계·쉼·기기 음성이면 앞/뒤 조각부터 다시 건다
+   * (탭 핸들러 안에서 동기로). 마지막 조각에서 ⏩면 완주와 같게(바인딩 풀기). 잠금 화면에는 걸지 않는다(⏮/⏭·⏸ 보존).
+   */
+  function seekShadow(deltaSec: number) {
+    const q = queueRef.current;
+    if (!q || shadowRef.current?.state !== "playing") return;
+    seekQueue(deltaSec, {
+      current: itemAtRef.current,
+      count: q.count,
+      restart: (i) => playFrom(q.target, q.from, i, q.repeat),
+      finish: () => stopShadow(true),
+    });
   }
 
   function startShadow(target: JaDailyShadowTarget, from = 0) {
@@ -157,7 +186,7 @@ export function useJaDailyShadow(repeat: number) {
     setMediaSessionPlaybackState("paused");
   }
 
-  return { shadow, shadowRef, startShadow, pauseShadow, stopShadow };
+  return { shadow, shadowRef, startShadow, pauseShadow, stopShadow, seekShadow };
 }
 
 export function JaDailyShadowRepeatSelect({ repeat, onChange }: { repeat: number; onChange: (v: number) => void }) {
@@ -182,6 +211,7 @@ export function JaDailyShadowControls({
   onPause,
   onResume,
   onStop,
+  onSeek,
   testId,
 }: {
   active: JaDailyShadowState | null;
@@ -189,6 +219,8 @@ export function JaDailyShadowControls({
   onPause: () => void;
   onResume: (line: number) => void;
   onStop: () => void;
+  /** ⏪/⏩(§15-7) — 이 묶음의 따라 말하기가 켜져 있을 때만 줄을 보인다(재생 중일 때만 누를 수 있다) */
+  onSeek?: (deltaSec: number) => void;
   testId: string;
 }) {
   return (
@@ -216,6 +248,7 @@ export function JaDailyShadowControls({
           🗣️ 따라 말해 보세요
         </span>
       ) : null}
+      {active && onSeek ? <SeekBar onSeek={onSeek} disabled={active.state !== "playing"} className="w-full" testId={`${testId}-seek`} /> : null}
     </div>
   );
 }

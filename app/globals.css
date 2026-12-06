@@ -331,6 +331,17 @@
     height: var(--bar-h);
     background: var(--accent);
   }
+  /* 자막 줄 단어 탭(SPEC §15-7-4) — 탭 이동이 먹을 때만 붙는 data-word-tap에 짧은 눌림 표시 */
+  [data-word-tap] {
+    cursor: pointer;
+    border-radius: 6px;
+    transition: background-color 0.25s ease-out;
+    -webkit-tap-highlight-color: transparent;
+  }
+  [data-word-tap]:active {
+    background-color: var(--accent-soft);
+    transition: none;
+  }
   .u-box {
     background: var(--surface);
     border-radius: var(--radius-box);

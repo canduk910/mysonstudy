@@ -24,7 +24,10 @@
 import { requestPictureImage } from "@/lib/picture-image-request";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek, wordTapTarget } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC } from "@/lib/word-seek";
 import TtsEngineControl from "@/components/tts-engine-control";
 import TtsSpeedControl from "@/components/tts-speed-control";
 import { formatKst } from "@/lib/kst";
@@ -177,44 +180,89 @@ export default function ToeicMockDetailView({
   const runRef = useRef(0);
   const stopRef = useRef<(() => void) | null>(null);
   const [playingKey, setPlayingKey] = useState<string | null>(null);
+  /** 지금 읽는 조각(⏪/⏩ 경계 — §15-7) */
+  const [playIndex, setPlayIndex] = useState<number | null>(null);
+  const playTextRef = useRef("");
   useEffect(() => () => haltQueue(runRef, stopRef), []);
 
-  /** ⚠️ onClick 안에서 **동기로** 부른다(await·setTimeout 금지) — speakQueue가 첫 await 전에 iOS 재생 잠금을 푼다. */
-  function togglePlay(key: string, text: string) {
-    if (playingKey === key) {
-      haltQueue(runRef, stopRef);
-      setPlayingKey(null);
-      return;
-    }
+  /**
+   * ⚠️ onClick 안에서 **동기로** 부른다(await·setTimeout 금지) — speakQueue가 첫 await 전에 iOS 재생 잠금을 푼다.
+   * `from`·`frac`(§15-7): ⏪/⏩ 경계·단어 탭 — 그 조각부터, 첫 조각 안 비율(0.3초 앞). 이때는 같은 키라도 멈추지 않고 다시 건다.
+   */
+  function startPlay(key: string, text: string, from = 0, frac?: number) {
     const pieces = enPieces(text);
-    if (pieces.length === 0) return;
+    if (pieces.length === 0 || from >= pieces.length) return;
     const run = ++runRef.current;
     stopRef.current = null;
-    const stop = speakQueue(pieces, {
-      onEnd: () => {
-        if (runRef.current !== run) return;
-        stopRef.current = null;
-        setPlayingKey(null);
+    playTextRef.current = text;
+    const stop = speakQueue(
+      pieces,
+      {
+        onItem: (i) => {
+          if (runRef.current === run) setPlayIndex(i);
+        },
+        onEnd: () => {
+          if (runRef.current !== run) return;
+          stopRef.current = null;
+          setPlayingKey(null);
+          setPlayIndex(null);
+        },
       },
-    });
+      { startIndex: from, startOffsetFrac: frac, startLeadSec: frac ? WORD_SEEK_LEAD_SEC : 0 },
+    );
     if (runRef.current === run) {
       stopRef.current = stop;
       setPlayingKey(key);
     }
   }
 
+  function togglePlay(key: string, text: string) {
+    if (playingKey === key) {
+      haltQueue(runRef, stopRef);
+      setPlayingKey(null);
+      setPlayIndex(null);
+      return;
+    }
+    setPlayIndex(null);
+    startPlay(key, text);
+  }
+
+  const onSeek = useQueueSeek({
+    current: playingKey !== null ? playIndex : null,
+    count: enPieces(playTextRef.current).length,
+    restart: (i) => {
+      if (playingKey !== null) startPlay(playingKey, playTextRef.current, i);
+    },
+    finish: () => {
+      haltQueue(runRef, stopRef);
+      setPlayingKey(null);
+      setPlayIndex(null);
+    },
+  });
+
+  /** 모범답변 단어 탭(§15-7-4) — 그 답변을 읽는 중일 때만 그 자리부터 */
+  function onAnswerWordTap(e: ReactMouseEvent<HTMLElement>, k: string, text: string) {
+    if (playingKey !== k) return;
+    const hit = wordTapTarget(e, enPieces(text).map((p) => p.text), "en-US");
+    if (!hit) return;
+    startPlay(k, text, hit.piece, hit.frac || undefined);
+  }
+
   function playBtn(k: string, text: string, label: string) {
     const on = playingKey === k;
     return (
-      <button
-        type="button"
-        className={`${s.play} ${on ? s.playOn : ""}`}
-        onClick={() => togglePlay(k, text)}
-        aria-label={on ? `${label} 멈추기` : `${label} 듣기`}
-        aria-pressed={on}
-      >
-        {on ? "■ 멈추기" : "🔊 듣기"}
-      </button>
+      <>
+        <button
+          type="button"
+          className={`${s.play} ${on ? s.playOn : ""}`}
+          onClick={() => togglePlay(k, text)}
+          aria-label={on ? `${label} 멈추기` : `${label} 듣기`}
+          aria-pressed={on}
+        >
+          {on ? "■ 멈추기" : "🔊 듣기"}
+        </button>
+        {on && <SeekBar onSeek={onSeek} disabled={playIndex === null} className="w-full" testId={`seek-${k}`} />}
+      </>
     );
   }
 
@@ -480,7 +528,7 @@ export default function ToeicMockDetailView({
           <span className={s.label}>{label}</span>
           {playBtn(k, text, label)}
         </div>
-        <p className={s.answerText} lang="en">
+        <p className={s.answerText} lang="en" onClick={(e) => onAnswerWordTap(e, k, text)} data-word-tap={playingKey === k ? "" : undefined}>
           {highlightUsed(text, used, frameKeys)}
         </p>
         {check && (

@@ -29,10 +29,13 @@
 
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC, locateWordInPieces } from "@/lib/word-seek";
 import { WHOLE_TRANSCRIPT_TITLE, cleanChapterTitles, type Chapter } from "@/lib/ai/english/schemas";
 import type { CollectedAddWordResponse } from "@/lib/collected-vocab-contract";
 import { lockBodyScroll } from "@/lib/scroll-lock";
-import { prefetchSpeech, speak, speakSequence } from "@/lib/speech";
+import { prefetchSpeech, speak, speakQueue } from "@/lib/speech";
 import type { WordMeaningResponse } from "@/lib/word-meaning-contract";
 import s from "./chapter-reader.module.css";
 import TtsSpeedControl from "./tts-speed-control";
@@ -52,6 +55,12 @@ function cleanWord(tok: string): string {
  */
 const WordPickContext = createContext<((word: string, sentence: string) => void) | null>(null);
 
+/**
+ * 단어 **단일 탭** → 전체 읽기를 그 자리부터(§15-7-4). 전체 읽기가 재생 중·일시정지일 때만 ChapterBody가 채운다(아니면 null — 단일 탭은
+ * 예전처럼 무동작). 기다리지 않고 탭 안에서 바로 부른다(지연 뒤 재생은 iOS 탭 규칙 위반) — 더블탭이면 첫 탭이 위치를 옮긴 뒤 뜻 카드가 뜬다.
+ */
+const ReadTapContext = createContext<((sentenceIndex: number, charIndex: number) => void) | null>(null);
+
 // ---------------------------------------------------------------------------
 // 문장 → 단어 토큰(더블탭 감지) (M2)
 // ---------------------------------------------------------------------------
@@ -64,8 +73,9 @@ const WordPickContext = createContext<((word: string, sentence: string) => void)
  * - **단일탭은 arming만**(무동작) → 두 번째 탭이 DOUBLE_TAP_MS 안에 같은 토큰에 오면 더블탭으로 확정.
  * - 세 번째 탭이 또 열지 않게, 확정 시 lastTap을 비워 소비한다(V8과 같은 규약).
  */
-function SentenceWords({ en }: { en: string }) {
+function SentenceWords({ en, index }: { en: string; index?: number }) {
   const onPick = useContext(WordPickContext);
+  const onReadTap = useContext(ReadTapContext);
   const tokens = useMemo(() => en.split(/\s+/).filter(Boolean), [en]);
   // 마지막으로 탭한 토큰 인덱스·시각 — 같은 토큰을 DOUBLE_TAP_MS 내 다시 탭하면 더블탭(뜻 팝업).
   const lastTap = useRef<{ i: number; t: number } | null>(null);
@@ -86,7 +96,17 @@ function SentenceWords({ en }: { en: string }) {
       const w = cleanWord(tok);
       if (w) onPick?.(w, en);
     } else {
-      lastTap.current = { i, t: now }; // 첫 탭 — 두 번째를 기다린다(단일탭은 무동작)
+      lastTap.current = { i, t: now }; // 첫 탭 — 두 번째를 기다린다(단일탭은 무동작 — 전체 읽기 중이면 그 단어 자리로)
+      if (onReadTap && index !== undefined) {
+        // 토큰 i의 글자 위치(공백 토큰화와 같은 규칙)
+        let pos = 0;
+        for (let k = 0; k <= i; k++) {
+          pos = en.indexOf(tokens[k], pos);
+          if (pos < 0) break;
+          if (k < i) pos += tokens[k].length;
+        }
+        onReadTap(index, Math.max(0, pos));
+      }
     }
   }
 
@@ -285,6 +305,76 @@ function firstMatchedIndex(chapters: readonly Chapter[]): number {
 
 /** 선택된 챕터 한 개의 본문(문장 목록 또는 "못 찾음" 안내) */
 function ChapterBody({ chapter }: { chapter: Chapter }) {
+  // ── 전체 읽기(§15-7 — 한 덩어리 발화 대신 문장별 큐: ⏪/⏩·단어 탭으로 그 자리부터, ⏸/⏹) ──
+  const [read, setRead] = useState<{ at: number | null; state: "playing" | "paused" } | null>(null);
+  const runRef = useRef(0);
+  const stopRef = useRef<(() => void) | null>(null);
+  const items = useMemo(() => chapter.sentences.map((sent) => ({ text: sent.en, lang: "en-US" })), [chapter]);
+
+  const halt = () => {
+    runRef.current += 1;
+    const st = stopRef.current;
+    stopRef.current = null;
+    st?.();
+  };
+  // 화면을 떠나거나 챕터가 바뀌면 멈춘다
+  useEffect(
+    () => () => {
+      halt(); // 실행 번호를 먼저 올리므로 끊을 때의 onEnd는 무시된다
+      setRead(null); // 챕터만 바뀌면(같은 화면) 전체 읽기 줄을 닫는다 — 언마운트 때는 무해한 no-op
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [chapter],
+  );
+
+  /** `from`번째 문장부터(`frac` = 첫 문장 안 단어 위치 — 0.3초 앞). ⚠️ 탭 핸들러 안에서 동기로 */
+  function startRead(from: number, frac = 0) {
+    if (from < 0 || from >= items.length) return;
+    const run = ++runRef.current;
+    stopRef.current = null;
+    setRead({ at: from, state: "playing" });
+    const stop = speakQueue(
+      items,
+      {
+        onItem: (i) => {
+          if (runRef.current === run) setRead({ at: i, state: "playing" });
+        },
+        onEnd: (reason) => {
+          if (runRef.current !== run) return;
+          stopRef.current = null;
+          // 끝까지 = 닫기, 밖에서 끊김(문장 🔊·뜻 카드 🔊·다른 소리) = 그 문장에서 이어 읽을 수 있게 일시정지
+          if (reason === "done") setRead(null);
+          else setRead((r) => (r ? { ...r, state: "paused" } : r));
+        },
+      },
+      { startIndex: from, startOffsetFrac: frac || undefined, startLeadSec: frac ? WORD_SEEK_LEAD_SEC : 0 },
+    );
+    if (runRef.current === run) stopRef.current = stop;
+  }
+  function pauseRead() {
+    halt();
+    setRead((r) => (r ? { ...r, state: "paused" } : r));
+  }
+  function stopRead() {
+    halt();
+    setRead(null);
+  }
+
+  const onSeek = useQueueSeek({
+    current: read?.state === "playing" ? read.at : null,
+    count: items.length,
+    restart: (i) => startRead(i),
+    finish: () => stopRead(),
+  });
+
+  const onReadTap = read
+    ? (sentenceIndex: number, charIndex: number) => {
+        const en = chapter.sentences[sentenceIndex]?.en ?? "";
+        const frac = locateWordInPieces(en, charIndex, [en], "en-US")?.frac ?? 0;
+        startRead(sentenceIndex, frac);
+      }
+    : null;
+
   if (!chapter.matched || chapter.sentences.length === 0) {
     return (
       <p className={s.notFound}>
@@ -295,34 +385,54 @@ function ChapterBody({ chapter }: { chapter: Chapter }) {
   return (
     <>
       <div className={s.chapterTools}>
-        <button
-          type="button"
-          className={s.readAllBtn}
-          onClick={() => speakSequence(chapter.sentences.map((sent) => sent.en))}
-        >
-          🔊 이 챕터 이어 읽기
-        </button>
+        {read?.state === "playing" ? (
+          <>
+            <button type="button" className={s.readAllBtn} onClick={pauseRead}>
+              ⏸ 잠깐 멈춤
+            </button>
+            <button type="button" className={s.readAllBtn} onClick={stopRead}>
+              ⏹ 그만
+            </button>
+          </>
+        ) : read?.state === "paused" ? (
+          <>
+            <button type="button" className={s.readAllBtn} onClick={() => startRead(read.at ?? 0)}>
+              ▶ 이어 읽기
+            </button>
+            <button type="button" className={s.readAllBtn} onClick={stopRead}>
+              ⏹ 그만
+            </button>
+          </>
+        ) : (
+          <button type="button" className={s.readAllBtn} onClick={() => startRead(0)}>
+            🔊 이 챕터 이어 읽기
+          </button>
+        )}
+        {read ? <SeekBar onSeek={onSeek} disabled={read.state !== "playing"} className="w-full" testId="chapter-read-seek" /> : null}
+        {read ? <p className={s.readHint}>단어를 한 번 누르면 그 자리부터 읽어요.</p> : null}
       </div>
-      <ol className={s.sentences}>
-        {chapter.sentences.map((sent, i) => (
-          <li key={i} className={s.sentence}>
-            <div className={s.enRow}>
-              {/* 영어 문장 — 단어를 더블탭하면 뜻 팝업(M2). 단일탭·문장 🔊와 겹치지 않는다. */}
-              <SentenceWords en={sent.en} />
-              <button
-                type="button"
-                className={s.speak}
-                aria-label="이 문장 영어로 듣기"
-                title="영어로 듣기"
-                onClick={() => speak(sent.en)}
-              >
-                🔊
-              </button>
-            </div>
-            <p className={s.ko}>{sent.ko}</p>
-          </li>
-        ))}
-      </ol>
+      <ReadTapContext.Provider value={onReadTap}>
+        <ol className={s.sentences}>
+          {chapter.sentences.map((sent, i) => (
+            <li key={i} className={`${s.sentence} ${read?.at === i ? s.sentenceActive : ""}`}>
+              <div className={s.enRow}>
+                {/* 영어 문장 — 단어를 더블탭하면 뜻 팝업(M2). 전체 읽기 중이면 단일 탭 = 그 자리부터(§15-7). */}
+                <SentenceWords en={sent.en} index={i} />
+                <button
+                  type="button"
+                  className={s.speak}
+                  aria-label="이 문장 영어로 듣기"
+                  title="영어로 듣기"
+                  onClick={() => speak(sent.en)}
+                >
+                  🔊
+                </button>
+              </div>
+              <p className={s.ko}>{sent.ko}</p>
+            </li>
+          ))}
+        </ol>
+      </ReadTapContext.Provider>
     </>
   );
 }

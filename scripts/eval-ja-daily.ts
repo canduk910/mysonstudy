@@ -644,7 +644,8 @@ function report() {
   add(A, "채점표 오답 보기는 답하지 않는다(86회 오답 다시 풀기를 지킨다)", /view\.type === "mockScore"[\s\S]{0,900}onPick=\{null\}/.test(ex));
   const kw = codeOnly("../components/ja-daily-kaiwa.tsx");
   const shd = codeOnly("../components/use-ja-daily-shadow.tsx");
-  add(A, "따라 말하기는 한 곳(use-ja-daily-shadow) — 회화·요령 대본이 같이 쓰고 각자 큐를 만들지 않는다", /useJaDailyShadow\(repeat\)/.test(kw) && /useJaDailyShadow\(repeat\)/.test(ex) && !/speakQueue|bindMediaSession/.test(kw) && !/speakQueue|bindMediaSession/.test(codeOnly("../components/ja-daily-exam.tsx")) && /buildJaDailyShadowItems\(target\.lines, repeat, from\)/.test(shd) && /pauseAllMedia\(\);\s*unlockSpeechPlayback\(\);/.test(shd));
+  const md0 = codeOnly("../components/ja-daily-media.tsx");
+  add(A, "따라 말하기는 한 곳(use-ja-daily-shadow) — 회화·요령 대본이 같이 쓰고 각자 큐를 만들지 않는다", /useJaDailyShadow\(repeat\)/.test(kw) && /useJaDailyShadow\(repeat\)/.test(ex) && !/speakQueue|bindMediaSession/.test(kw) && !/speakQueue|bindMediaSession/.test(codeOnly("../components/ja-daily-exam.tsx")) && /buildJaDailyShadowItems\(target\.lines, rep, from\)/.test(shd) && /rep: number = repeat\)/.test(shd) && /pauseAllMedia\(\);\s*unlockSpeechPlayback\(\);/.test(shd));
   // 사람별 기록(SPEC §29-1·§29-8 3) — 진도·replay·같은 id 판정은 그 사람 기록만
   {
     const mixed = [rec(1), rec(2), { ...rec(1), id: "m1", person: "mama" as const }];
@@ -662,7 +663,41 @@ function report() {
   add(A, "요령 대본 평탄화 — 묶음을 넘어 전체 순서 · offsets = 묶음 첫 문장의 전체 index(강조와 큐 line이 같은 기준)", fl.lines.map((x) => x.ja).join("") === "あいうえおか" && JSON.stringify(fl.offsets) === "[0,2,3]" && fl.lines[5].ko === "뜻か" && flattenJaDailyTipDrills([]).lines.length === 0);
   const exc = codeOnly("../components/ja-daily-exam.tsx");
   add(A, "요령 대본 화면이 평탄화 함수를 쓰고 강조 index = offsets[di] + i", /flattenJaDailyTipDrills\(drills\)/.test(exc) && /const idx = offsets\[di\] \+ i;/.test(exc) && /active\.line === idx/.test(exc));
-  add(A, "문장 탭(회화·요령 대본) — 따라 말하기 중이면 멈추고 바인딩을 푼 뒤 원음 정지 → 그 문장 발음", /if \(shadowRef\.current\) stopShadow\(true\);\s*pauseAllMedia\(\);\s*speak\(l\.ja, "ja-JP"\)/.test(kw) && /if \(sh\.shadowRef\.current\) sh\.stopShadow\(true\);\s*pauseAllMedia\(\);\s*speak\(it\.ja, "ja-JP"\)/.test(exc));
+  // SPEC §15-7-4(2026-12-06): 그 묶음 따라 말하기가 재생 중·일시정지면 그 문장부터 이어 가고(startShadow(target, 그 줄)), 아니면 예전처럼
+  // 멈추고 바인딩을 푼 뒤 원음 정지 → 그 문장 합성(탭한 단어 근처부터 — speakLineFromTap, 단어를 못 정하면 speak 그대로)
+  add(
+    A,
+    "문장 탭(회화·요령 대본) — 따라 말하기가 켜져 있으면 그 문장부터(§15-7) · 아니면 멈추고 바인딩을 푼 뒤 원음 정지 → 그 문장 발음(탭한 단어 근처부터)",
+    /if \(active\) \{\s*startShadow\(target\(t\), i\);\s*return;\s*\}[\s\S]{0,400}?if \(shadowRef\.current\) stopShadow\(true\);\s*pauseAllMedia\(\);[\s\S]{0,120}?speakLineFromTap\(e, l\.ja\)/.test(kw) &&
+      /if \(active\) \{\s*sh\.startShadow\(target, idx\);\s*return;\s*\}\s*if \(sh\.shadowRef\.current\) sh\.stopShadow\(true\);\s*pauseAllMedia\(\);\s*speakLineFromTap\(e, it\.ja\)/.test(exc),
+  );
+  // 수정 루프 1(Codex review 2 P2) — 재생 중 반복 수를 바꾼 뒤 ⏪/⏩: 같은 조각 번호가 반복 수에 따라 다른 문장을 가리킨다(반례) →
+  // 경계 재시작은 옛 큐의 반복 수 스냅샷으로, 범위 검사는 옛 큐를 끊기 전에("재생 중"인데 무음 방지)
+  {
+    const lines3 = [{ ja: "一。", ko: "일" }, { ja: "二。", ko: "이" }, { ja: "三。", ko: "삼" }];
+    const r2 = buildJaDailyShadowItems(lines3, 2, 0);
+    const r3 = buildJaDailyShadowItems(lines3, 3, 0);
+    const r1 = buildJaDailyShadowItems(lines3, 1, 0);
+    const counterexample = r2[3].line !== r3[3].line && r2.length > r1.length && r2.length - 1 >= r1.length; // 반복 2의 조각 3 = 둘째 문장(뜻), 반복 3이면 첫째 문장 셋째 일본어 · 반복 1로 줄면 마지막 번호가 범위 밖
+    add(
+      A,
+      "따라 말하기 ⏪/⏩ — 반복 수를 재생 중 바꿔도 지금 큐의 반복 수로 다시 건다(스냅샷 q.repeat) · 범위 밖이면 옛 큐를 끊지 않는다",
+      counterexample &&
+        /queueRef\.current = \{ target, from, repeat: rep, count: items\.length \}/.test(shd) &&
+        /restart: \(i\) => playFrom\(q\.target, q\.from, i, q\.repeat\)/.test(shd) &&
+        /const items = buildJaDailyShadowItems\(target\.lines, rep, from\);\s*if \(items\.length === 0 \|\| item < 0 \|\| item >= items\.length\) return;\s*const run = \+\+runRef\.current;\s*stopRef\.current\?\.\(\);/.test(shd),
+    );
+  }
+  // 수정 루프 1(Codex review 2 P2, §15-7-4 ①) — 원음 없음 → 합성 이어 듣기가 도는 중 줄 탭 = 끊지 않고 그 줄(단어 근처)로 이동
+  add(
+    A,
+    "합성 이어 듣기 중 줄 탭 = 그 줄로(jumpSynth — 빈 줄 건너뛴 번호·탭 단어 비율·startOffsetFrac) · 그 밖은 예전처럼 그 줄 발음",
+    /const synthCtl = synthCtls\.current\.get\(t\.audioKey\)\?\.current;\s*if \(synthCtl\?\.synthOn\(\)\) \{\s*synthCtl\.jumpSynth\(i, tapFrac\(e, l\.ja, "ja-JP"\)\);\s*return;\s*\}/.test(kw) &&
+      /ctlRef=\{synthCtlRef\(t\.audioKey\)\}/.test(kw) &&
+      /jumpSynth: \(line, frac\) => \{\s*const i = lineToItemRef\.current\[line\] \?\? -1;\s*if \(i >= 0\) startSynth\(i, frac\);/.test(md0) &&
+      /lineToItem\.push\(text \? items\.length : -1\)/.test(md0) &&
+      /startOffsetFrac: frac, startLeadSec: WORD_SEEK_LEAD_SEC/.test(md0),
+  );
   add(A, "칸을 떠나면(언마운트) 큐를 멈추고 잠금 화면 바인딩을 푼다", /useEffect\(\s*\(\) => \(\) => \{\s*runRef\.current \+= 1;\s*stopRef\.current\?\.\(\);\s*stopRef\.current = null;\s*unbindRef\.current\?\.\(\);\s*unbindRef\.current = null;\s*\},\s*\[\],?\s*\)/.test(shd));
   add(A, "잠금 화면 ⏸/▶ 가드 — ⏸는 재생 중일 때만, ▶는 멈춘 따라 말하기가 있을 때만(끝난 뒤·재생 중 ▶는 무시)", /pause: \(\) => \{\s*if \(shadowRef\.current\?\.state !== "playing"\) return;/.test(shd) && /play: \(\) => \{\s*const s = shadowRef\.current;\s*if \(!s \|\| s\.state === "playing"\) return;/.test(shd));
   add(A, "잠금 화면 ▶(이어 듣기)도 원음 <audio>를 먼저 멈춘다 — 원음과 따라 말하기가 겹치지 않는다", /play: \(\) => \{[\s\S]{0,200}?state === "playing"\) return;\s*pauseAllMedia\(\);\s*playFrom\(target, s\.line\)/.test(shd));

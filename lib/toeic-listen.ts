@@ -71,3 +71,28 @@ export function buildToeicListenScript(set: ToeicListenSource, mode: ToeicListen
   });
   return out;
 }
+
+/**
+ * 카드에 그린 영어 한 줄(표현·예문·활용 문장)이 대본의 어느 조각들인가(SPEC §15-7-4 단어 탭) — 그 카드(entryIndex)의 en-US 조각 중
+ * 이 줄을 `buildToeicListenScript`와 같은 규칙(trim + splitForTts)으로 나눈 조각들과 **글자까지 같은 연속 구간**의 대본 번호.
+ * 대본에 없는 줄(기본 모드의 활용 문장 등)이면 null — 화면은 그 줄에 탭 이동을 걸지 않는다.
+ * 같은 카드의 다른 줄(표현 "the"와 예문의 "the")로 새지 않게 후보를 그 줄 조각으로만 좁히는 것이 목적이다.
+ */
+export function listenPiecesForLine(script: readonly ToeicListenPiece[], entryIndex: number, line: string | null | undefined): number[] | null {
+  const t = (line ?? "").trim();
+  if (!t) return null;
+  const parts = splitForTts(t, TTS_TEXT_MAX_CHARS);
+  if (parts.length === 0) return null;
+  for (let i = 0; i + parts.length <= script.length; i++) {
+    let ok = true;
+    for (let k = 0; k < parts.length; k++) {
+      const p = script[i + k];
+      if (p.entryIndex !== entryIndex || p.lang !== "en-US" || p.text !== parts[k]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return parts.map((_, k) => i + k);
+  }
+  return null;
+}

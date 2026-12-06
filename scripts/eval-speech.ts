@@ -390,6 +390,8 @@ interface Env {
   /** 합성 응답 content-type(기본 audio/mpeg) — 200인데 오디오가 아닌 응답 모사 */
   postContentTypeFor: ((text: string) => string) | null;
   deviceMs: number;
+  /** true면 큐 요소의 currentTime 대입이 던진다(§15-7 — 미디어 오류로 분류하면 안 된다) */
+  seekThrow: boolean;
   /**
    * 쉼 무음 WAV(0.1초 잠금 해제용이 아닌 것)의 가짜 재생 길이 배율 — null이면 예전처럼 2ms. 숫자면 round(WAV 길이 × 배율)ms
    * (헤더에서 읽은 길이 — 쉼 도중 멈춤을 잡을 수 있게 늘린다). duration도 그 값으로 알린다(실브라우저처럼 재생 길이 = duration).
@@ -448,6 +450,7 @@ const env: Env = {
   postBodyFor: null,
   postContentTypeFor: null,
   deviceMs: 5,
+  seekThrow: false,
   silentScale: null,
   silentRejectName: null,
   silentNeverEnds: false,
@@ -486,6 +489,7 @@ function resetEnv(): void {
   env.postBodyFor = null;
   env.postContentTypeFor = null;
   env.deviceMs = 5;
+  env.seekThrow = false;
   env.silentScale = null;
   env.silentRejectName = null;
   env.silentNeverEnds = false;
@@ -593,6 +597,26 @@ class FakeAudio {
   duration = NaN;
   pauseCalls = 0;
   playCalls = 0;
+  /** §15-7 조각 안 이동 — 대입 기록(가짜라 재생 시각은 움직이지 않는다). env.seekThrow면 대입이 던진다 */
+  _currentTime = 0;
+  seekWrites: number[] = [];
+  _muted = false;
+  mutedWrites: boolean[] = [];
+  get muted(): boolean {
+    return this._muted;
+  }
+  set muted(v: boolean) {
+    this._muted = v;
+    this.mutedWrites.push(v);
+  }
+  get currentTime(): number {
+    return this._currentTime;
+  }
+  set currentTime(v: number) {
+    if (env.seekThrow) throw new DOMException("seek refused", "InvalidStateError");
+    this._currentTime = v;
+    this.seekWrites.push(v);
+  }
   /** src 없이 만든 요소 = 큐가 돌려 쓰는 요소(unlockPlayback의 new Audio()). speak()는 new Audio(url). */
   readonly ctorNoSrc: boolean;
   onended: ((e?: unknown) => void) | null = null;
@@ -619,6 +643,7 @@ class FakeAudio {
     this.paused = true;
     this.duration = NaN;
     this.error = null;
+    this._currentTime = 0;
     // 실브라우저보다 보수적으로: 소스 교체가 pause 이벤트를 쏴도 큐가 "외부 일시정지"로 오판하면 안 된다.
     if (wasPlaying) setTimeout(() => this.onpause?.(), 0);
   }
@@ -2235,6 +2260,376 @@ async function main(): Promise<void> {
   }
 
   // -------------------------------------------------------------------------
+  // K. ⏪/⏩·단어 탭(SPEC §15-7, 2026-12-06) — 큐 안에서 점프하지 않는 혼합안:
+  //    seekCurrentQueueItem(같은 조각 안 이동 + 재생 안전 타임아웃 재무장)·startIndex(원래 번호)·startOffsetFrac·startLeadSec,
+  //    그리고 순수 규칙 planQueueSeek·word-seek. 인자 둘 호출은 위 ①~⑮·H가 그대로 잠근다.
+  // -------------------------------------------------------------------------
+  {
+    const seekMod = await import("../lib/seek");
+    const ws = await import("../lib/word-seek");
+    const tlog = (r: Run) => `items=${r.items.join(",")} ends=${r.ends.join(",")}`;
+    /** 큐 요소는 실행 내내 하나라 기록이 쌓인다 — 항목마다 비운다 */
+    const clearSeeks = () => env.audios.forEach((a) => {
+      a.seekWrites = [];
+      a.mutedWrites = [];
+    });
+
+    // K1 같은 조각 안 이동 — "moved"·currentTime 대입·재생 안전 타임아웃이 남은 길이 + 여유로 다시 걸린다(ended가 안 오는 오디오로 잰다)
+    {
+      clearSeeks();
+      env.audioDuration = 0.4; // 400ms
+      env.audioNeverEnds = true;
+      sp.__setQueueTiming({ playSlackMs: 20 });
+      const r = startQueue(sp, [ko("K1 첫 조각."), ko("K1 둘째.")], "K1");
+      await waitFor(() => playingTts() !== null && Number.isFinite(playingTts()!.duration));
+      await sleep(5);
+      const el = playingTts();
+      if (el) el._currentTime = 0.05;
+      const t0 = Date.now();
+      const res = sp.seekCurrentQueueItem(0.3);
+      const wrote = el ? el.seekWrites.slice() : [];
+      await waitFor(() => r.items.includes(1), 2000);
+      const took = Date.now() - t0;
+      await waitFor(() => r.ends.length > 0, 2000);
+      add(
+        "되감기",
+        "K1 조각 안 ⏩: seekCurrentQueueItem → 'moved'·currentTime = 지금 + delta·안전 타임아웃 재무장(남은 0.05초 + 여유 — 원래 0.42초보다 훨씬 일찍 다음 조각)·done",
+        res === "moved" && wrote.length === 1 && Math.abs(wrote[0] - 0.35) < 1e-9 && took < 250 && JSON.stringify(r.ends) === '["done"]',
+        `res=${res} writes=${wrote.join(",")} 다음 조각까지 ${took}ms ${tlog(r)}`,
+      );
+      await settle(sp);
+    }
+
+    // K2 뒤로 옮기면 상한도 늘어난다 — 0.35초에서 -0.3초 → 남은 0.35초 + 여유(옛 상한이 먼저 끊지 않는다)
+    {
+      env.audioDuration = 0.4;
+      env.audioNeverEnds = true;
+      sp.__setQueueTiming({ playSlackMs: 20 });
+      const r = startQueue(sp, [ko("K2 첫 조각."), ko("K2 둘째.")], "K2");
+      await waitFor(() => playingTts() !== null && Number.isFinite(playingTts()!.duration));
+      await sleep(200); // 원래 상한(420ms)의 절반쯤
+      const el = playingTts();
+      if (el) el._currentTime = 0.35;
+      const t0 = Date.now();
+      const res = sp.seekCurrentQueueItem(-0.3); // → 0.05, 남은 0.35초
+      await waitFor(() => r.items.includes(1), 2000);
+      const took = Date.now() - t0;
+      add(
+        "되감기",
+        "K2 조각 안 ⏪: 'moved'·상한이 남은 길이(0.35초) + 여유로 다시 걸림 — 옛 상한(시작 뒤 0.42초)에 끊기지 않음",
+        res === "moved" && took >= 330,
+        `res=${res} 다음 조각까지 ${took}ms`,
+      );
+      await settle(sp);
+    }
+
+    // K3 경계 — 0 아래 'before'·길이 위 'after'는 아무것도 바꾸지 않는다(대입 0·큐 그대로)
+    {
+      clearSeeks();
+      env.audioDuration = 0.4;
+      env.audioMs = 120;
+      const r = startQueue(sp, [ko("K3 첫 조각."), ko("K3 둘째.")], "K3");
+      await waitFor(() => playingTts() !== null && Number.isFinite(playingTts()!.duration));
+      const el = playingTts();
+      if (el) el._currentTime = 0.1;
+      const b = sp.seekCurrentQueueItem(-5);
+      const a = sp.seekCurrentQueueItem(5);
+      const writes = el ? el.seekWrites.length : -1;
+      await waitFor(() => r.ends.length > 0, 2000);
+      add(
+        "되감기",
+        "K3 목표가 0 아래 → 'before', 길이 위 → 'after' — 둘 다 currentTime 대입 0·큐는 그대로 끝까지(done)",
+        b === "before" && a === "after" && writes === 0 && JSON.stringify(r.items) === "[0,1]" && JSON.stringify(r.ends) === '["done"]',
+        `before=${b} after=${a} writes=${writes} ${tlog(r)}`,
+      );
+      await settle(sp);
+    }
+
+    // K4 'unseekable'(기기 음성 조각·쉼·합성 대기) · 'none'(큐 없음·끝난 뒤)
+    {
+      const none0 = sp.seekCurrentQueueItem(2);
+      env.deviceMs = 120;
+      const r = startQueue(sp, [ja("けいさん。")], "K4"); // ja 기본 엔진 = device
+      await waitFor(() => deviceTexts().includes("けいさん。"));
+      const dev = sp.seekCurrentQueueItem(2);
+      await waitFor(() => r.ends.length > 0, 2000);
+      const none1 = sp.seekCurrentQueueItem(2);
+      await settle(sp);
+
+      env.silentScale = 1;
+      const rp = startQueue(sp, [{ ...ko("K4 쉼."), pauseAfterMs: 400 }], "K4p");
+      await waitFor(() => rp.pauses.length > 0, 2000);
+      await sleep(5);
+      const inPause = sp.seekCurrentQueueItem(1);
+      rp.stop();
+      await settle(sp);
+
+      env.fetchDelayMs = 150;
+      const rw = startQueue(sp, [ko("K4 합성 대기.")], "K4w");
+      await sleep(10);
+      const waiting = sp.seekCurrentQueueItem(1);
+      rw.stop();
+      await settle(sp);
+      add(
+        "되감기",
+        "K4 기기 음성 조각·쉼·합성 대기 중 → 'unseekable', 큐 없음·끝난 뒤 → 'none'",
+        none0 === "none" && dev === "unseekable" && none1 === "none" && inPause === "unseekable" && waiting === "unseekable",
+        `처음=${none0} 기기=${dev} 끝난뒤=${none1} 쉼=${inPause} 합성대기=${waiting}`,
+      );
+    }
+
+    // K5 currentTime 대입 예외는 미디어 오류가 아니다 — 'unseekable'·캐시 삭제·재합성·기기 폴백 없음·done
+    {
+      env.audioDuration = 0.4;
+      env.audioMs = 60;
+      const r = startQueue(sp, [ko("K5 거부.")], "K5");
+      await waitFor(() => playingTts() !== null && Number.isFinite(playingTts()!.duration));
+      env.seekThrow = true;
+      const res = sp.seekCurrentQueueItem(0.1);
+      env.seekThrow = false;
+      await waitFor(() => r.ends.length > 0, 2000);
+      add(
+        "되감기",
+        "K5 currentTime 대입이 던짐 → 'unseekable'(미디어 오류 아님 — POST 1회 그대로·기기 폴백 0·done·sounded 1)",
+        res === "unseekable" && env.posts.length === 1 && deviceTexts().length === 0 && JSON.stringify(r.ends) === '["done"]' && JSON.stringify(r.sounded) === "[1]",
+        `res=${res} POST=${env.posts.length} device=${deviceTexts().join("|") || "0"} ${tlog(r)} sounded=${r.sounded.join(",")}`,
+      );
+      await settle(sp);
+    }
+
+    // K6 startIndex — 앞 조각은 합성도 재생도 안 하고, onItem·onPause는 원래 번호
+    {
+      env.silentScale = null;
+      const r: Run = { items: [], ends: [], sounded: [], pauses: [], stop: () => {} };
+      r.stop = sp.speakQueue(
+        [ko("K6 영."), ko("K6 일."), { ...ko("K6 이."), pauseAfterMs: 100 }, ko(" "), ko("K6 사.")],
+        {
+          onItem: (i) => r.items.push(i),
+          onPause: (i, ms) => r.pauses.push([i, ms]),
+          onEnd: (x, info) => {
+            r.ends.push(x);
+            r.sounded.push(info.sounded);
+          },
+        },
+        { startIndex: 2 },
+      );
+      await waitFor(() => r.ends.length > 0, 2000);
+      add(
+        "되감기",
+        "K6 startIndex 2: onItem 2·4(원래 번호, 공백 3 건너뜀)·onPause(2)·앞 조각 POST 0·done·sounded 2",
+        JSON.stringify(r.items) === "[2,4]" && r.pauses.length === 1 && r.pauses[0][0] === 2 && !env.posts.includes("K6 영.") && !env.posts.includes("K6 일.") &&
+          JSON.stringify(r.ends) === '["done"]' && JSON.stringify(r.sounded) === "[2]",
+        `items=${r.items.join(",")} pauses=${JSON.stringify(r.pauses)} POST=${env.posts.join("|")} ends=${r.ends.join(",")} sounded=${r.sounded.join(",")}`,
+      );
+      await settle(sp);
+    }
+
+    // K7 startOffsetFrac + startLeadSec — 첫 클라우드 조각만 그 위치(길이 × frac − lead)에서, 그동안 음소거 → 풀림. 다음 조각은 처음부터
+    {
+      clearSeeks();
+      env.audioDuration = 2;
+      env.audioMs = 20;
+      const r: Run = { items: [], ends: [], sounded: [], pauses: [], stop: () => {} };
+      r.stop = sp.speakQueue([ko("K7 영."), ko("K7 일."), ko("K7 이.")], { onItem: (i) => r.items.push(i), onEnd: (x) => r.ends.push(x) }, { startIndex: 1, startOffsetFrac: 0.5, startLeadSec: 0.3 });
+      await waitFor(() => r.ends.length > 0, 2000);
+      const el = queueEls()[0];
+      const writes = el ? el.seekWrites.slice() : [];
+      const mutedEnd = el ? el.muted : true;
+      const mutedSeq = el ? el.mutedWrites : [];
+      // 0.5 × 2 − 0.3 = 0.7 — 첫 조각에서 한 번만
+      add(
+        "되감기",
+        "K7 startOffsetFrac 0.5 + startLeadSec 0.3: 첫 조각만 currentTime 0.7(한 번)·다음 조각은 대입 0·끝에 음소거 풀림·onItem 1,2·done",
+        JSON.stringify(writes) === "[0.7]" && mutedEnd === false && mutedSeq[0] === true && JSON.stringify(r.items) === "[1,2]" && JSON.stringify(r.ends) === '["done"]',
+        `writes=${writes.join(",")} muted=${mutedEnd} items=${r.items.join(",")} ends=${r.ends.join(",")} mutedWrites=${mutedSeq.join(",")}`,
+      );
+      await settle(sp);
+
+      // 기기 음성 첫 조각이면 무시(오류 없이 처음부터)·startOffsetFrac 범위 밖(0·1·음수)은 무시
+      const rj: Run = { items: [], ends: [], sounded: [], pauses: [], stop: () => {} };
+      rj.stop = sp.speakQueue([ja("にほん。")], { onItem: (i) => rj.items.push(i), onEnd: (x) => rj.ends.push(x) }, { startOffsetFrac: 0.5 });
+      await waitFor(() => rj.ends.length > 0, 2000);
+      const devOk = deviceTexts().join("|") === "にほん。" && JSON.stringify(rj.ends) === '["done"]';
+      await settle(sp);
+      env.audioDuration = 2;
+      clearSeeks();
+      const ro: Run = { items: [], ends: [], sounded: [], pauses: [], stop: () => {} };
+      ro.stop = sp.speakQueue([ko("K7 범위밖.")], { onEnd: (x) => ro.ends.push(x) }, { startOffsetFrac: 1.5 });
+      await waitFor(() => ro.ends.length > 0, 2000);
+      const elo = queueEls()[0];
+      add(
+        "되감기",
+        "K7 기기 음성 첫 조각은 startOffsetFrac 무시(그대로 발화·done) · 범위 밖 값(1.5)은 대입 0",
+        devOk && (elo ? elo.seekWrites.length === 0 : false) && JSON.stringify(ro.ends) === '["done"]',
+        `device=${devOk} writes=${elo?.seekWrites.join(",") ?? "-"} ends=${ro.ends.join(",")}`,
+      );
+      await settle(sp);
+    }
+
+    // K8 이동 뒤에도 외부 pause = 정지(⑮ 불변) — 조각 안 ⏩ 직후 잠금 화면 ⏸ → stopped·다음 조각 없음
+    {
+      env.audioDuration = 0.4;
+      env.audioMs = 200;
+      const r = startQueue(sp, [ko("K8 첫."), ko("K8 둘.")], "K8");
+      await waitFor(() => playingTts() !== null && Number.isFinite(playingTts()!.duration));
+      const el = playingTts();
+      const res = sp.seekCurrentQueueItem(0.1);
+      el?.pause();
+      await waitFor(() => r.ends.length > 0, 2000);
+      add(
+        "되감기",
+        "K8 조각 안 이동은 pause를 일으키지 않음(moved) — 그 뒤 외부 pause는 여전히 stopped·다음 조각 없음(⑮ 불변)",
+        res === "moved" && JSON.stringify(r.items) === "[0]" && JSON.stringify(r.ends) === '["stopped"]',
+        `res=${res} ${tlog(r)}`,
+      );
+      await settle(sp);
+    }
+
+    // K9 planQueueSeek — 경계 규칙(빈 조각 건너뜀·첫 조각 ⏪ = 그 조각 처음·마지막 ⏩ = 끝·unseekable 방향)
+    {
+      const empty = (i: number) => i === 1;
+      const P = seekMod.planQueueSeek;
+      const cases: [string, ReturnType<typeof P>, string][] = [
+        ["moved", P("moved", 5, 2, 4), '{"kind":"none"}'],
+        ["none", P("none", 5, 2, 4), '{"kind":"none"}'],
+        ["before 2→0(1 빈)", P("before", -5, 2, 4, empty), '{"kind":"restart","index":0}'],
+        ["before 0→0", P("before", -5, 0, 4), '{"kind":"restart","index":0}'],
+        ["after 0→2(1 빈)", P("after", 5, 0, 4, empty), '{"kind":"restart","index":2}'],
+        ["after 3→finish", P("after", 5, 3, 4), '{"kind":"finish"}'],
+        ["unseekable ⏪ 2→2", P("unseekable", -5, 2, 4), '{"kind":"restart","index":2}'],
+        ["unseekable ⏩ 2→3", P("unseekable", 5, 2, 4), '{"kind":"restart","index":3}'],
+        ["unseekable ⏩ 3→finish", P("unseekable", 5, 3, 4), '{"kind":"finish"}'],
+        ["범위 밖 current", P("after", 5, 9, 4), '{"kind":"none"}'],
+      ];
+      const bad = cases.filter(([, got, want]) => JSON.stringify(got) !== want);
+      add("되감기", "K9 planQueueSeek 경계 규칙 10가지", bad.length === 0, bad.length ? bad.map(([n, g]) => `${n}=${JSON.stringify(g)}`).join(" · ") : "10/10");
+      const st = seekMod.normalizeSeekStep;
+      const tg = seekMod.seekTarget;
+      add(
+        "되감기",
+        "K9 폭·위치 규칙(§15-6 이전 그대로): 1~120 정수만·0 아래/길이 위 자름·Infinity는 아래만",
+        st(5) === 5 && st("10") === 10 && st(0) === null && st(121) === null && st("x") === null && st(2.4) === 2 &&
+          tg(3, -5, 10) === 0 && tg(8, 5, 10) === 10 && tg(8, 5, Infinity) === 13 && tg(NaN, 2, 10) === 2,
+        "ok",
+      );
+    }
+
+    // K10 word-seek — 단어 나누기·글자 비율(공백·구두점 0)·0.3초 앞 시작·원음 구간 환산·조각에서 찾기
+    {
+      const words = ws.splitTappableWords("I'd like a well-known café, please!", "en-US").map((w) => w.word);
+      const jaWords = ws.splitTappableWords(" こんにちは。 ", "ja-JP");
+      const f1 = ws.wordStartFrac("ab, cd", 4); // 무게: a b c d → c 앞 2/4
+      const f0 = ws.wordStartFrac("...", 2);
+      const ms = ws.clipSeekMs(10_000, 14_000, 0.5); // 10000 + 2000 − 300
+      const msHead = ws.clipSeekMs(10_000, 14_000, 0.05); // 10200 − 300 → 구간 시작 아래로 안 감
+      const msZero = ws.clipSeekMs(10_000, 14_000, 0.01); // 너무 앞 → 시작
+      const display = "Look at the cat. The cat sat.";
+      const pieces = ["Look at the cat.", "The cat sat."];
+      const second = display.lastIndexOf("cat"); // 둘째 cat
+      const loc = ws.locateWordInPieces(display, second + 1, pieces, "en-US");
+      const locFirst = ws.locateWordInPieces(display, 0, pieces, "en-US");
+      const locJa = ws.locateWordInPieces("あいうえおかきくけこ", 5, ["あいうえお", "かきくけこ"], "ja-JP");
+      const locMiss = ws.locateWordInPieces("zzz qqq", 4, ["완전히 다른 말"], "en-US");
+      add(
+        "되감기",
+        "K10 splitTappableWords: 영어 = 구두점 경계·' - 포함 단어 / 일본어 = 줄 하나(앞뒤 공백 뺀 위치)",
+        JSON.stringify(words) === JSON.stringify(["I'd", "like", "a", "well-known", "café", "please"]) &&
+          jaWords.length === 1 && jaWords[0].word === "こんにちは。" && jaWords[0].start === 1,
+        `${words.join("|")} / ja=${JSON.stringify(jaWords)}`,
+      );
+      add(
+        "되감기",
+        "K10 wordStartFrac 공백·구두점 무게 0(0.5)·무게 없음 0 / clipSeekMs = 시작 + frac×길이 − 0.3초, 구간 시작 아래로 안 감·너무 앞이면 시작",
+        Math.abs(f1 - 0.5) < 1e-9 && f0 === 0 && ms === 11_700 && msHead === 10_000 && msZero === 10_000 && ws.WORD_SEEK_LEAD_SEC === 0.3,
+        `f1=${f1} f0=${f0} ms=${ms} head=${msHead} zero=${msZero}`,
+      );
+      add(
+        "되감기",
+        "K10 locateWordInPieces: 같은 단어 k번째를 조각에서(둘째 cat → 조각 1)·첫 단어 = frac 0·일본어 = 무게 비율(조각 1 처음)·못 찾으면 비율로 대신",
+        loc?.piece === 1 && loc.frac > 0.3 && loc.frac < 0.5 && locFirst?.piece === 0 && locFirst.frac === 0 && locJa?.piece === 1 && locJa.frac === 0 && locMiss !== null,
+        `loc=${JSON.stringify(loc)} first=${JSON.stringify(locFirst)} ja=${JSON.stringify(locJa)} miss=${JSON.stringify(locMiss)}`,
+      );
+    }
+
+    // K11 수정 루프 1(Codex review 2 P1·P3) — 줄 끝 구두점 뒤 탭 = 그 줄 마지막 단어 · 비율 폴백이 무게 0 꼬리에서 첫 조각으로 안 돌아감 ·
+    //     토익 표현집 단어 탭 후보 = 탭한 그 줄 조각만(같은 카드 다른 줄로 새지 않음, 대본에 없는 줄 = null)
+    {
+      const tl = await import("../lib/toeic-listen");
+      const line = "Look at the cat.";
+      const endTap = ws.locateWordInPieces(line, line.length, [line], "en-US"); // 마침표 뒤
+      const lastStart = ws.tidyFrac(ws.wordStartFrac(line, line.indexOf("cat")));
+      const tailJa = ws.locateWordInPieces("abc!", 4, ["abc", "!"], "ja-JP"); // f = 1, 마지막 조각 무게 0
+      const set = {
+        entries: [
+          {
+            expression: "the key point",
+            meaningKo: "핵심",
+            example: "I think the plan is the best.",
+            points: { useIn: [{ part: "Q11" as never, sentence: "The point is the price." }], followUp: { en: "Why?" } },
+          },
+        ],
+      };
+      const basic = tl.buildToeicListenScript(set, "basic");
+      const withUse = tl.buildToeicListenScript(set, "with-use");
+      const exIdx = tl.listenPiecesForLine(basic, 0, set.entries[0].example);
+      const exprIdx = tl.listenPiecesForLine(basic, 0, set.entries[0].expression);
+      const useBasic = tl.listenPiecesForLine(basic, 0, set.entries[0].points.useIn[0].sentence);
+      const useWith = tl.listenPiecesForLine(withUse, 0, set.entries[0].points.useIn[0].sentence);
+      const otherCard = tl.listenPiecesForLine(basic, 1, set.entries[0].example);
+      // 예문에서 첫 "the"(k=0)를 눌렀을 때 — 예전(카드 전체 후보)은 표현 조각 "the key point"로 샜다
+      const ex = set.entries[0].example;
+      const theAt = ex.indexOf("the");
+      const narrow = exIdx ? ws.locateWordInPieces(ex, theAt, exIdx.map((i) => basic[i].text), "en-US") : null;
+      const wideIdx = basic.map((p, i) => (p.lang === "en-US" ? i : -1)).filter((i) => i >= 0);
+      const wide = ws.locateWordInPieces(ex, theAt, wideIdx.map((i) => basic[i].text), "en-US");
+      add(
+        "되감기",
+        "K11 줄 끝 구두점 뒤 탭 → 그 줄 마지막 단어(cat) 위치 · 비율 폴백 f=1 + 무게 0 꼬리 → 마지막 소리 조각(첫 조각 0으로 안 감)",
+        endTap?.piece === 0 && endTap.frac === lastStart && lastStart > 0.5 && tailJa?.piece === 0 && tailJa.frac === ws.tidyFrac(1),
+        `end=${JSON.stringify(endTap)} last=${lastStart} tail=${JSON.stringify(tailJa)}`,
+      );
+      add(
+        "되감기",
+        "K11 listenPiecesForLine: 예문 줄 = 예문 조각만 · 표현 줄 = 표현 조각 · 기본 모드 활용 문장 = null(탭 안 검) · with-use면 그 조각 · 다른 카드 = null · 예문 첫 'the'가 표현 조각으로 안 샘(넓은 후보는 샜다)",
+        JSON.stringify(exIdx) === JSON.stringify([basic.findIndex((p) => p.text === ex)]) &&
+          JSON.stringify(exprIdx) === "[0]" &&
+          useBasic === null &&
+          useWith !== null && withUse[useWith[0]].text === set.entries[0].points.useIn[0].sentence &&
+          otherCard === null &&
+          narrow !== null && exIdx !== null && exIdx[narrow.piece] === exIdx[0] &&
+          wide !== null && wideIdx[wide.piece] === 0,
+        `ex=${JSON.stringify(exIdx)} expr=${JSON.stringify(exprIdx)} useBasic=${JSON.stringify(useBasic)} useWith=${JSON.stringify(useWith)} narrow=${JSON.stringify(narrow)} wide=${JSON.stringify(wide)}`,
+      );
+    }
+
+    // K12 onSound — 조각이 실제로 소리 날 때(클라우드 = play 성공 뒤, 기기 = 발화 직전). onItem은 합성 대기 전에 온다 → 대기 중엔 onSound 없음
+    {
+      env.fetchDelayMs = 150;
+      const sounds: number[] = [];
+      const items: number[] = [];
+      const ends: string[] = [];
+      const stop = sp.speakQueue([ko("K12 첫."), ko("K12 둘.")], { onItem: (i) => items.push(i), onSound: (i) => sounds.push(i), onEnd: (x) => ends.push(x) });
+      await sleep(40);
+      const waiting = JSON.stringify(items) === "[0]" && sounds.length === 0;
+      await waitFor(() => ends.length > 0, 3000);
+      void stop;
+      await settle(sp);
+      env.fetchDelayMs = 3;
+      const dsounds: number[] = [];
+      const dends: string[] = [];
+      sp.speakQueue([ja("おと。")], { onSound: (i) => dsounds.push(i), onEnd: (x) => dends.push(x) });
+      await waitFor(() => dends.length > 0, 2000);
+      add(
+        "되감기",
+        "K12 onSound: 합성 대기 중(onItem 0 뒤)엔 없음 → 재생 시작에 0·1(조각마다 1번)·done / 기기 음성 조각도 onSound 0",
+        waiting && JSON.stringify(sounds) === "[0,1]" && JSON.stringify(ends) === '["done"]' && JSON.stringify(dsounds) === "[0]" && JSON.stringify(dends) === '["done"]',
+        `waiting=${waiting} sounds=${sounds.join(",")} ends=${ends.join(",")} device=${dsounds.join(",")}`,
+      );
+      await settle(sp);
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // F. 단발 재생 speak() — iOS 잠금 해제·재사용 요소·폴백 cancel·폰 진단·프리페치 재실행 (§16-5, 2026-09-25 추가)
   //    사용자 신고: iPhone Safari에서 일본어 엔진을 "클라우드"로 두면 🔊가 무음(합성 대기 뒤 new Audio.play()가 막힘 →
   //    대체 기기 음성도 cancel 직후 speak라 씹힘). 여기 항목들은 그 두 고리와 진단·프리페치 공백을 잠근다.
@@ -3541,6 +3936,28 @@ async function main(): Promise<void> {
         ds.length === 2 && ds[0].ok && ds[0].healed === true && ds[1].ok && !ds[1].healed,
       `ends=${r.ends.join(",")} sounded=${r.sounded.join(",")} POST=${env.posts.join("|") || "0"} device=${deviceTexts().join("|") || "0"} diag=${ds.map((x) => dshort(x)).join(" · ")}`,
     );
+    await settle(sp);
+  }
+
+  // G15b 자가 치유(큐)에도 단어 탭 시작 위치 유지(§15-7-4, Codex review 2 P3) — 손상 캐시 → 새로 받아 재생할 때 길이 × frac − lead로
+  {
+    const { kv } = fakeKv(FP, { "ko-KR:1:손상 위치.": "CORRUPT" });
+    useKv(kv);
+    env.audioDuration = 2;
+    env.audios.forEach((a) => {
+      a.seekWrites = [];
+    });
+    const ends: string[] = [];
+    sp.speakQueue([ko("손상 위치.")], { onEnd: (x) => ends.push(x) }, { startOffsetFrac: 0.5, startLeadSec: 0.3 });
+    await waitFor(() => ends.length > 0, 2000);
+    const writes = env.audios.flatMap((a) => a.seekWrites);
+    add(
+      "영속캐시",
+      "G15b 자가 치유(큐) 재생도 startOffsetFrac 유지: 손상 캐시 → 새로 받아(POST 1) currentTime 0.7(= 2 × 0.5 − 0.3)·done",
+      env.posts.join("|") === "손상 위치." && writes.includes(0.7) && JSON.stringify(ends) === '["done"]',
+      `POST=${env.posts.join("|")} writes=${writes.join(",") || "0"} ends=${ends.join(",")}`,
+    );
+    env.audioDuration = NaN;
     await settle(sp);
   }
 

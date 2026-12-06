@@ -12,7 +12,7 @@
  */
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import EnTalkCheckStep from "@/components/en-talk-check";
 import { playSegment, primeAudioElement } from "@/components/en-talk-audio";
 import { NoAudioChip, pauseAllMedia, useJaAudioUrls } from "@/components/ja-daily-media";
@@ -25,6 +25,9 @@ import { PERSON_HUB_HREF, PERSON_LABEL_KO, type Person } from "@/lib/person-area
 import { speak, speakQueue, stopSpeaking, unlockSpeechPlayback } from "@/lib/speech";
 import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 import { RecordingPlayer } from "@/components/recording-player";
+import { SeekBar } from "@/components/seek-bar";
+import { tapFrac, useQueueSeek } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC, clipSeekMs } from "@/lib/word-seek";
 
 const SECTION_KO = { model: "모델 예문", talk: "스몰토크", more: "더 공부하기" } as const;
 
@@ -51,10 +54,18 @@ function trackKeysOf(days: readonly EnTalkDay[]): string[] {
 function useTapPlayer(urls: Record<string, string | null>) {
   const elRef = useRef<HTMLAudioElement | null>(null);
   const runRef = useRef(0);
+  /** 단어 탭 합성 큐의 stop — ⏹·다른 줄 탭·화면 이탈에서 끊는다(QA P3-6) */
+  const synthStopRef = useRef<(() => void) | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
+  const haltSynth = () => {
+    const st = synthStopRef.current;
+    synthStopRef.current = null;
+    st?.();
+  };
   useEffect(
     () => () => {
       runRef.current += 1;
+      haltSynth();
       try {
         elRef.current?.pause();
       } catch {
@@ -64,9 +75,11 @@ function useTapPlayer(urls: Record<string, string | null>) {
     },
     [],
   );
+  /** `frac`(§15-7-4 줄 단어 탭): 그 문장 안 단어 근처부터 — 원음 구간이면 그 시각(0.3초 앞), 합성이면 첫 조각 안 비율 */
   const play = useCallback(
-    (s: Pick<EnTalkSentence, "key" | "en" | "clip">) => {
+    (s: Pick<EnTalkSentence, "key" | "en" | "clip">, frac = 0) => {
       const run = ++runRef.current;
+      haltSynth();
       stopSpeaking();
       pauseAllMedia();
       unlockSpeechPlayback();
@@ -81,9 +94,21 @@ function useTapPlayer(urls: Record<string, string | null>) {
       setPlaying(s.key);
       if (s.clip && url) {
         primeAudioElement(el);
-        void playSegment(el, url, s.clip, () => runRef.current === run).then(() => {
+        const fromMs = frac > 0 ? clipSeekMs(s.clip.startMs, s.clip.endMs, frac) : undefined;
+        void playSegment(el, url, s.clip, () => runRef.current === run, fromMs).then(() => {
           if (runRef.current === run) setPlaying(null);
         });
+      } else if (frac > 0) {
+        synthStopRef.current = speakQueue(
+          [{ text: s.en, lang: "en-US" }],
+          {
+            onEnd: () => {
+              if (runRef.current === run) synthStopRef.current = null;
+            },
+          },
+          { startOffsetFrac: frac, startLeadSec: WORD_SEEK_LEAD_SEC },
+        );
+        window.setTimeout(() => runRef.current === run && setPlaying(null), 1200);
       } else {
         speak(s.en, "en-US");
         window.setTimeout(() => runRef.current === run && setPlaying(null), 1200);
@@ -93,6 +118,7 @@ function useTapPlayer(urls: Record<string, string | null>) {
   );
   const stop = useCallback(() => {
     runRef.current += 1;
+    haltSynth();
     try {
       elRef.current?.pause();
     } catch {
@@ -103,17 +129,90 @@ function useTapPlayer(urls: Record<string, string | null>) {
   return { play, stop, playing };
 }
 
-/** 일차 원음 전체 ▶(이어 듣기) — 없으면 칩 + 합성 이어 읽기 */
-function DayAudio({ day, url }: { day: EnTalkDay; url: string | null | undefined }) {
+/** 일차 재생기를 바깥(듣기 칸의 줄 단어 탭 — §15-7-4)에서 다루는 손잡이 */
+interface DayCtl {
+  /** 원음 `<audio>`(있을 때) */
+  el: () => HTMLAudioElement | null;
+  /** 합성 이어 듣기가 도는 중인가 */
+  synthOn: () => boolean;
+  /** 합성 이어 듣기를 그 문장(key)·위치부터 — 탭 핸들러 안에서 동기로 */
+  jumpSynth: (key: string, frac: number) => void;
+}
+
+/** 원음이 재생 중이거나 중간에서 멈춰 있다(이어서 가능) */
+function mediaActive(a: HTMLAudioElement): boolean {
+  return !a.paused || (a.currentTime > 0 && !a.ended);
+}
+
+/** 일차 원음 전체 ▶(이어 듣기) — 없으면 칩 + 합성 이어 읽기(⏪/⏩ — §15-7) */
+function DayAudio({ day, url, ctls }: { day: EnTalkDay; url: string | null | undefined; ctls: RefObject<Map<number, DayCtl>> }) {
   const [synth, setSynth] = useState(false);
+  const [at, setAt] = useState<number | null>(null);
+  const synthRef = useRef(false);
+  synthRef.current = synth;
   const stopRef = useRef<(() => void) | null>(null);
+  const runRef = useRef(0);
+  const elRef = useRef<HTMLAudioElement | null>(null);
+  const sentences = useMemo(() => enTalkSentencesOf(day), [day]);
+  const items = useMemo(() => sentences.map((s) => ({ text: s.en, lang: "en-US" })), [sentences]);
   useEffect(
     () => () => {
+      runRef.current += 1;
       stopRef.current?.();
       stopRef.current = null;
     },
     [],
   );
+  const stopSynth = () => {
+    runRef.current += 1;
+    stopRef.current?.();
+    stopRef.current = null;
+    setSynth(false);
+    setAt(null);
+  };
+  /** 합성 이어 듣기 `from`부터(`frac` = 첫 조각 안 비율). ⚠️ 탭 핸들러 안에서 동기로 */
+  const startSynth = (from: number, frac = 0) => {
+    if (from < 0 || from >= items.length) return;
+    pauseAllMedia();
+    unlockSpeechPlayback();
+    const run = ++runRef.current;
+    setSynth(true);
+    setAt(null);
+    const stop = speakQueue(
+      items,
+      {
+        onItem: (i) => {
+          if (runRef.current === run) setAt(i);
+        },
+        onEnd: () => {
+          if (runRef.current !== run) return;
+          stopRef.current = null;
+          setSynth(false);
+          setAt(null);
+        },
+      },
+      { startIndex: from, startOffsetFrac: frac || undefined, startLeadSec: frac ? WORD_SEEK_LEAD_SEC : 0 },
+    );
+    if (runRef.current === run) stopRef.current = stop;
+  };
+  const startRef = useRef(startSynth);
+  startRef.current = startSynth;
+  const onSeek = useQueueSeek({ current: synth ? at : null, count: items.length, restart: (i) => startSynth(i), finish: stopSynth });
+  useEffect(() => {
+    const map = ctls.current;
+    const api: DayCtl = {
+      el: () => elRef.current,
+      synthOn: () => synthRef.current,
+      jumpSynth: (key, frac) => {
+        const i = sentences.findIndex((s) => s.key === key);
+        if (i >= 0) startRef.current(i, frac);
+      },
+    };
+    map.set(day.day, api);
+    return () => {
+      if (map.get(day.day) === api) map.delete(day.day);
+    };
+  }, [ctls, day.day, sentences]);
   if (url === undefined) return <p className="t-caption text-ink-3">원음 확인 중…</p>;
   if (url) {
     return (
@@ -123,6 +222,9 @@ function DayAudio({ day, url }: { day: EnTalkDay; url: string | null | undefined
         className="w-full"
         ariaLabel={`일차 ${day.day} 원음`}
         audioTestId="en-talk-day-audio"
+        onAudioElement={(el) => {
+          elRef.current = el;
+        }}
         onPlay={(e) => {
           stopSpeaking();
           pauseAllMedia(e.currentTarget);
@@ -130,7 +232,6 @@ function DayAudio({ day, url }: { day: EnTalkDay; url: string | null | undefined
       />
     );
   }
-  const items = enTalkSentencesOf(day).map((s) => ({ text: s.en, lang: "en-US" }));
   return (
     <div className="flex flex-wrap items-center gap-2">
       <NoAudioChip />
@@ -140,24 +241,15 @@ function DayAudio({ day, url }: { day: EnTalkDay; url: string | null | undefined
         data-testid="en-talk-day-synth"
         onClick={() => {
           if (synth) {
-            stopRef.current?.();
-            stopRef.current = null;
-            setSynth(false);
+            stopSynth();
             return;
           }
-          pauseAllMedia();
-          unlockSpeechPlayback();
-          setSynth(true);
-          stopRef.current = speakQueue(items, {
-            onEnd: () => {
-              stopRef.current = null;
-              setSynth(false);
-            },
-          });
+          startSynth(0);
         }}
       >
         {synth ? "⏹ 멈추기" : "▶ 합성 음성으로 이어 듣기"}
       </button>
+      {synth ? <SeekBar onSeek={onSeek} disabled={at === null} className="w-full" testId="en-talk-day-synth-seek" /> : null}
     </div>
   );
 }
@@ -210,6 +302,37 @@ export default function EnTalkSessionView({ person, n }: { person: Person; n: nu
   const days = useMemo(() => data?.days ?? [], [data]);
   const urls = useJaAudioUrls(trackKeysOf(days), getEnTalkAudioTrack);
   const tap = useTapPlayer(urls);
+  const dayCtls = useRef(new Map<number, DayCtl>());
+
+  /**
+   * 듣기 칸 줄 탭(§15-7-4): ① 그 일차 원음이 재생 중·중간 멈춤이고 이 줄 구간이 그 트랙이면 → 원음을 그 단어 시각(구간 시작 + 비율 × 길이
+   * − 0.3초)으로 옮겨 재생 ② 합성 이어 듣기가 도는 중이면 → 그 문장·위치부터 ③ 아무것도 안 돌면 → 그 줄만(기존), 탭한 단어 근처부터.
+   */
+  function onListenLineTap(e: ReactMouseEvent<HTMLElement>, day: EnTalkDay, key: string, l: { en: string; clip: EnTalkSentence["clip"] }) {
+    const frac = tapFrac(e, l.en, "en-US");
+    const ctl = dayCtls.current.get(day.day);
+    const a = ctl?.el() ?? null;
+    if (a && l.clip && l.clip.track === enTalkTrackKey(day.day) && mediaActive(a)) {
+      tap.stop();
+      try {
+        a.currentTime = clipSeekMs(l.clip.startMs, l.clip.endMs, frac) / 1000;
+      } catch {
+        /* 브라우저가 거부 — 무시 */
+      }
+      if (a.paused) {
+        stopSpeaking();
+        pauseAllMedia(a);
+        void a.play().catch(() => undefined);
+      }
+      return;
+    }
+    if (ctl?.synthOn()) {
+      tap.stop();
+      ctl.jumpSynth(key, frac);
+      return;
+    }
+    tap.play({ key, en: l.en, clip: l.clip }, frac);
+  }
   const shadowSentences = useMemo(() => enTalkShadowSentences(days, range), [days, range]);
   const checkSentences = useMemo(() => enTalkCheckSentences(days), [days]);
   const { repeat, setRepeat } = useEnTalkShadowRepeat();
@@ -366,7 +489,7 @@ export default function EnTalkSessionView({ person, n }: { person: Person; n: nu
               <p className="t-section-title mb-2">
                 일차 {day.day} · {day.title}
               </p>
-              <DayAudio day={day} url={urls[enTalkTrackKey(day.day)]} />
+              <DayAudio day={day} url={urls[enTalkTrackKey(day.day)]} ctls={dayCtls} />
               {day.sections.map((sec) => (
                 <div key={sec.kind} className="mt-4">
                   <p className="t-caption mb-1 text-ink-3">{SECTION_KO[sec.kind]}</p>
@@ -380,11 +503,11 @@ export default function EnTalkSessionView({ person, n }: { person: Person; n: nu
                             key={key}
                             type="button"
                             className={`rounded-[var(--radius-box)] px-3 py-2 text-left ${bubble} ${tap.playing === key ? "ring-2 ring-accent" : ""}`}
-                            onClick={() => tap.play({ key, en: l.en, clip: l.clip })}
+                            onClick={(e) => onListenLineTap(e, day, key, l)}
                           >
                             <span lang="en" className="t-body block">
                               {l.speaker ? <b className="mr-1">{l.speaker}</b> : null}
-                              {l.en}
+                              <span data-tap-text>{l.en}</span>
                             </span>
                             {showKo ? <span className="t-caption block text-ink-2">{l.ko}</span> : null}
                           </button>
@@ -396,7 +519,7 @@ export default function EnTalkSessionView({ person, n }: { person: Person; n: nu
               ))}
             </div>
           ))}
-          <p className="t-caption text-ink-3">문장을 누르면 그 문장만 들려요.</p>
+          <p className="t-caption text-ink-3">문장을 누르면 그 문장만 들려요. 단어를 누르면 그 단어 근처부터 — 원음을 듣는 중이면 원음이 그 자리로 가요.</p>
           <button type="button" className="u-btn u-btn-primary" onClick={() => finishStep("listen", true)} data-testid="en-talk-next">
             다음 → 따라 말하기
           </button>
@@ -418,7 +541,11 @@ export default function EnTalkSessionView({ person, n }: { person: Person; n: nu
           <p className="t-caption mt-2 text-ink-3">문장마다 한국어 1번 → 영어 {repeat}번, 영어 뒤에 따라 말할 틈이 있어요. 화면을 꺼도 이어져요.</p>
           <ol className="mt-3 flex flex-col gap-1">
             {shadowSentences.map((s, i) => (
-              <li key={s.key} className={`rounded-[var(--radius-box)] px-3 py-2 ${sh.shadow?.sentence === i ? "bg-accent-soft" : ""}`}>
+              <li
+                key={s.key}
+                className={`rounded-[var(--radius-box)] px-3 py-2 ${sh.shadow?.sentence === i ? "bg-accent-soft" : ""}`}
+                onClick={() => sh.jumpToSentence(i)}
+              >
                 <span lang="en" className="t-body block">
                   {s.en}
                 </span>
@@ -451,6 +578,7 @@ export default function EnTalkSessionView({ person, n }: { person: Person; n: nu
                 🗣️ 따라 말해 보세요
               </span>
             ) : null}
+            {sh.shadow ? <SeekBar onSeek={sh.seek} disabled={sh.shadow.state !== "playing"} className="w-full" testId="en-talk-shadow-seek" /> : null}
           </div>
           <button type="button" className="u-btn u-btn-primary mt-4 w-full" onClick={() => finishStep("shadow", true)} data-testid="en-talk-next">
             다음 → 🎤 말하기 체크

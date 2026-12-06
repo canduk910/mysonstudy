@@ -16,11 +16,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import { SeekBar } from "@/components/seek-bar";
+import { useQueueSeek, wordTapTarget } from "@/components/use-queue-seek";
+import { WORD_SEEK_LEAD_SEC } from "@/lib/word-seek";
 import TtsEngineControl from "@/components/tts-engine-control";
 import TtsSpeedControl from "@/components/tts-speed-control";
 import { prefetchSpeech, speak, speakQueue } from "@/lib/speech";
-import { TOEIC_LISTEN_MODES, TOEIC_LISTEN_MODE_LABELS_KO, buildToeicListenScript, type ToeicListenMode } from "@/lib/toeic-listen";
+import { TOEIC_LISTEN_MODES, TOEIC_LISTEN_MODE_LABELS_KO, buildToeicListenScript, listenPiecesForLine, type ToeicListenMode } from "@/lib/toeic-listen";
 import {
   TOEIC_PART_BADGE_KO,
   type ToeicBookQuiz,
@@ -210,9 +213,12 @@ export default function ToeicSetDetailView({
     el.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
   }, [activeEntry]);
 
-  /** ⚠️ onClick 안에서 **동기로** 부른다(await·setTimeout 금지) — speakQueue가 첫 await 전에 iOS 재생 잠금을 푼다. */
-  function startListening() {
-    if (script.length === 0) return;
+  /**
+   * ⚠️ onClick 안에서 **동기로** 부른다(await·setTimeout 금지) — speakQueue가 첫 await 전에 iOS 재생 잠금을 푼다.
+   * `from`·`frac`(§15-7 — ⏪/⏩ 경계·단어 탭): 그 조각부터, 첫 조각 안 비율(0.3초 앞).
+   */
+  function startListening(from = 0, frac?: number) {
+    if (script.length === 0 || from < 0 || from >= script.length) return;
     const run = ++runRef.current;
     const key = scriptKey;
     stopRef.current = null;
@@ -228,10 +234,28 @@ export default function ToeicSetDetailView({
           setPlaying(null);
         },
       },
+      { startIndex: from, startOffsetFrac: frac, startLeadSec: frac ? WORD_SEEK_LEAD_SEC : 0 },
     );
     if (runRef.current === run) stopRef.current = stop;
     if (settingsRef.current) settingsRef.current.open = false; // 커진 sticky 바가 따라가는 카드를 덮지 않게
   }
+
+  const onSeek = useQueueSeek({ current: cur, count: script.length, restart: (i) => startListening(i), finish: () => stopListening() });
+
+  /** 카드 영어의 단어 탭(§15-7-4) — 전체 듣기가 도는 중일 때만: **탭한 그 줄의 조각**에서 단어를 찾아 그 자리부터.
+   *  후보를 카드 전체로 넓히면 예문의 "the"가 표현 조각의 "the"로 샌다(Codex review 2 P1). */
+  function onWordTap(e: ReactMouseEvent<HTMLElement>, idx: readonly number[]) {
+    if (cur == null || idx.length === 0) return;
+    const hit = wordTapTarget(e, idx.map((i) => script[i].text), "en-US");
+    if (!hit) return;
+    startListening(idx[hit.piece], hit.frac || undefined);
+  }
+  /** 대본에 있는 줄만 탭 핸들러(+ 재생 중 눌림 표시)를 건다 — 기본 모드의 활용 문장처럼 대본에 없는 줄은 아무것도 걸지 않는다 */
+  const lineTap = (entryIndex: number, line: string | null | undefined) => {
+    const idx = listenPiecesForLine(script, entryIndex, line);
+    if (!idx) return {};
+    return { onClick: (ev: ReactMouseEvent<HTMLElement>) => onWordTap(ev, idx), "data-word-tap": cur != null ? "" : undefined };
+  };
 
   function stopListening() {
     haltQueue(runRef, stopRef);
@@ -406,13 +430,14 @@ export default function ToeicSetDetailView({
               ■ 멈추기
             </button>
           ) : (
-            <button type="button" className="u-btn u-btn-primary" onClick={startListening} disabled={script.length === 0}>
+            <button type="button" className="u-btn u-btn-primary" onClick={() => startListening()} disabled={script.length === 0}>
               🎧 전체 듣기
             </button>
           )}
           <span className={s.progress} aria-live="polite">
             {cur != null ? `${cur + 1} / ${script.length}` : ""}
           </span>
+          <SeekBar onSeek={onSeek} disabled={cur == null} testId="listen-seek" />
           <details className={s.settings} ref={settingsRef}>
             <summary className={s.settingsSummary}>⚙️ 소리 설정</summary>
             <div className={s.settingsBody}>
@@ -432,7 +457,7 @@ export default function ToeicSetDetailView({
             <li key={i} data-entry={i} className={`${s.card} ${activeEntry === i ? s.cardActive : ""}`}>
               <div className={s.exprRow}>
                 {e.no !== null && <span className={s.no}>{String(e.no).padStart(2, "0")}</span>}
-                <span className={s.expr} lang="en">
+                <span className={s.expr} lang="en" {...lineTap(i, e.expression)}>
                   {e.expression}
                 </span>
                 <SpeakBtn text={e.expression} label={`${e.expression} 발음`} />
@@ -442,7 +467,7 @@ export default function ToeicSetDetailView({
               {e.example && (
                 <div className={s.example}>
                   <div className={s.enRow}>
-                    <p className={s.exampleEn} lang="en">
+                    <p className={s.exampleEn} lang="en" {...lineTap(i, e.example)}>
                       {highlightSpan(e.example, p?.exampleSpan ?? null)}
                     </p>
                     <SpeakBtn text={e.example} label="예문" />
@@ -463,7 +488,7 @@ export default function ToeicSetDetailView({
                       <li key={k} className={s.useItem}>
                         <span className={s.partBadge}>{TOEIC_PART_BADGE_KO[u.part]}</span>
                         <div className={s.enRow}>
-                          <p className={s.en} lang="en">
+                          <p className={s.en} lang="en" {...lineTap(i, u.sentence)}>
                             {u.sentence}
                           </p>
                           <SpeakBtn text={u.sentence} label="활용 문장" />
