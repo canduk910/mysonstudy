@@ -80,7 +80,12 @@ function ScriptLines({ lines, audio, withKo }: { lines: readonly { speaker: stri
             >
               {l.speaker ? <span className="text-ink-3">{l.speaker} </span> : null}
               <span lang="ja" className="text-ink" data-tap-text>
-                {l.ja}
+                {/* 긴 독백(한 줄에 여러 문장)은 문장마다 줄을 나눈다 — 글자는 그대로 이어 붙어 탭 위치 계산(visibleText)이 같다 */}
+                {splitJaSentences(l.ja).map((sen, k) => (
+                  <span key={k} className="block">
+                    {sen}
+                  </span>
+                ))}
               </span>
               {withKo && l.ko ? <span className="block text-ink-2">{l.ko}</span> : null}
             </button>
@@ -89,6 +94,13 @@ function ScriptLines({ lines, audio, withKo }: { lines: readonly { speaker: stri
       })}
     </ol>
   );
+}
+
+/** 일본어 문장 나누기 — 。！？(와 뒤따르는 닫는 괄호) 뒤에서 자른다. 조각을 이어 붙이면 원문과 정확히 같다 */
+function splitJaSentences(text: string): string[] {
+  const parts = text.match(/[^。！？!?]+(?:[。！？!?]+[」』）)]*)?|[。！？!?]+[」』）)]*/g);
+  if (!parts || parts.join("") !== text) return [text];
+  return parts;
 }
 
 function choiceCls(answered: boolean, isAns: boolean, isPicked: boolean): string {

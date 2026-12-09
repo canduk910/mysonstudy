@@ -210,6 +210,14 @@
  * 7. 타이포 역할 클래스 (DESIGN §4 표 그대로 — 크기·굵기·색을 한 벌로)
  *    utilities 레이어보다 앞서므로 개별 Tailwind 유틸로 덮어쓸 수 있다.
  * -------------------------------------------------------------------------- */
+/* 일본어는 띄어쓰기가 없다 — 한국어용 word-break: keep-all(.t-caption 등)을 물려받으면 문장 전체가 한 "어절"이 되어
+   줄바꿈 없이 카드 밖으로 늘어진다(2026-12-09 청해 대본 신고). 일본어 요소는 글자 단위 줄바꿈 + 금칙(line-break: strict). */
+:lang(ja) {
+  word-break: normal;
+  line-break: strict;
+  overflow-wrap: anywhere;
+}
+
 @layer components {
   .t-book-title {
     font-size: var(--fs-book-title);
