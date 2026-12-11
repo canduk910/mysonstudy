@@ -8,9 +8,14 @@
 import "server-only";
 import { computeStreakAssembly, type MarketDaySource } from "@/lib/streak-server";
 import type { StudyStore } from "@/lib/store";
+import type { Person } from "@/lib/person-area";
 import {
   STREAK_MARKET_CATALOG,
+  marketCanInherit,
+  marketInheritStart,
   marketProgress,
+  type MarketCourseId,
+  type MarketInheritOption,
   sortSubscriptions,
   type MarketOk,
   type MarketSubscriptionView,
@@ -21,11 +26,32 @@ import {
 export function marketDaysFor(sub: StreakSubscriptionRecord, src: MarketDaySource | null): Set<string> | null {
   if (!src) return null;
   if (sub.courseId === "en-talk") return src.enTalkBySubscription ? (src.enTalkBySubscription.get(sub.id) ?? new Set()) : null;
-  const w = src.days[sub.courseId];
-  if (w.person === sub.person) return w.days;
+  return marketWrapperDays(sub.person, sub.courseId, src);
+}
+
+/** 래퍼 코스의 그 사람 한 판 날짜(구독과 무관 — 이어받기 §28-12도 읽는다). 영어회화·모름은 null */
+export function marketWrapperDays(person: Person, courseId: MarketCourseId, src: MarketDaySource | null): Set<string> | null {
+  if (!src || courseId === "en-talk") return null;
+  const w = src.days[courseId];
+  if (w.person === person) return w.days;
   // 주인 아닌 사람(§29-4) — 그 사람 원천. 없으면 카탈로그 대상 밖(정상 데이터엔 없다)
-  const mine = w.byPerson?.[sub.person];
+  const mine = w.byPerson?.[person];
   return mine === undefined ? new Set() : mine;
+}
+
+/** 이어받기 미리보기 — 진행 중 구독이 없는 사람·래퍼 코스마다(구독 POST가 같은 marketInheritStart로 시작일을 정한다) */
+export function marketInheritOptions(subs: readonly StreakSubscriptionRecord[], src: MarketDaySource | null, today: string): MarketInheritOption[] {
+  if (!src) return [];
+  const out: MarketInheritOption[] = [];
+  for (const c of STREAK_MARKET_CATALOG) {
+    if (!marketCanInherit(c.id)) continue;
+    for (const person of c.persons) {
+      if (subs.some((s) => s.person === person && s.courseId === c.id && s.status === "active")) continue;
+      const r = marketInheritStart(person, c.id, subs, marketWrapperDays(person, c.id, src), today);
+      if (r) out.push({ person, courseId: c.id, ...r });
+    }
+  }
+  return out;
 }
 
 /** 스트릭 조립 → 마켓 입력(던지면 null — 진행 중 구독은 모름) */
@@ -69,5 +95,5 @@ export async function computeMarketResponse(store: StudyStore, today: string): P
     }
     out.push(v);
   }
-  return { ok: true, today, catalog: STREAK_MARKET_CATALOG, subscriptions: sortSubscriptions(out) };
+  return { ok: true, today, catalog: STREAK_MARKET_CATALOG, subscriptions: sortSubscriptions(out), inherit: marketInheritOptions(out, src, today) };
 }

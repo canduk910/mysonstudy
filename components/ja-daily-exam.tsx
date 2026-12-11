@@ -23,7 +23,7 @@ import { usePhraseHelperBlock } from "@/components/use-phrase-helper-block";
 import type { JaDailyExamView, JaDailyMockItemView, JaDailyMockScore } from "@/lib/ja-daily-contract";
 import type { JaDailyListeningItem, JaDailyMockScriptLine, JaDailyTipDrill } from "@/lib/ja-daily-content";
 import { JA_DAILY_SECTION_KO, flattenJaDailyTipDrills, splitJaDailyUnderline, stripJaDailyUnderline } from "@/lib/ja-daily-quiz";
-import { speakLineFrac, speakLineFromTap, tapFrac } from "@/components/use-queue-seek";
+import { speakLineFrac, speakLineFromTap } from "@/components/use-queue-seek";
 import { useJaDailyLineAudio, type JaDailyLineAudio } from "@/components/use-ja-daily-line-audio";
 
 export type JaDailyExamAnswer = { itemId: string; choice: number | null; correct: boolean | null };
@@ -49,7 +49,8 @@ function Marked({ text, className }: { text: string; className?: string }) {
 
 /**
  * 청해·모의 대본 줄(§15-8-2) — 공개된 뒤에만 그린다(공개 시점은 부르는 쪽 규칙 그대로). 줄 탭 = 그 줄 원음 시각으로 이동 + 재생
- * (단어 탭 = 줄 안 글자 비율 − 0.3초), 시각이 없거나 원음 범위를 넘거나 원음이 없으면 **그 줄만 합성 단발**(합성 이어 듣기 큐는
+ * (문장 탭 = **탭한 문장의 머리** — 첫 문장은 줄 시작, 뒤 문장은 줄 안 글자 비율 − 0.3초. 단어 비율은 쓰지 않는다: 줄이 접혀
+ * 두 번째 행을 누르면 비율이 0.9쯤이 되어 대사 끝으로 튀었다), 시각이 없거나 원음 범위를 넘거나 원음이 없으면 **그 줄만 합성 단발**(합성 이어 듣기 큐는
  * 상황·질문·보기 조각이 섞여 줄 번호와 다르다). 원음 재생 중에는 지금 위치가 든 줄을 강조한다.
  */
 function ScriptLines({ lines, audio, withKo }: { lines: readonly { speaker: string | null; ja: string; ko?: string }[]; audio: JaDailyLineAudio; withKo: boolean }) {
@@ -65,7 +66,7 @@ function ScriptLines({ lines, audio, withKo }: { lines: readonly { speaker: stri
               data-testid="ja-daily-script-line"
               aria-current={hi ? "true" : undefined}
               onClick={(e) => {
-                const frac = tapFrac(e, l.ja, "ja-JP");
+                const frac = sentenceStartFrac(e.target, l.ja);
                 // 원음 play() 거절·메타데이터 뒤 범위 밖이면 그 줄만 합성 단발로 대신(요청 번호로 낡은 대체는 막는다)
                 if (
                   audio.seekLine(i, frac, () => {
@@ -75,14 +76,14 @@ function ScriptLines({ lines, audio, withKo }: { lines: readonly { speaker: stri
                 )
                   return;
                 pauseAllMedia();
-                speakLineFromTap(e, l.ja);
+                speakLineFrac(l.ja, frac);
               }}
             >
               {l.speaker ? <span className="text-ink-3">{l.speaker} </span> : null}
               <span lang="ja" className="text-ink" data-tap-text>
                 {/* 긴 독백(한 줄에 여러 문장)은 문장마다 줄을 나눈다 — 글자는 그대로 이어 붙어 탭 위치 계산(visibleText)이 같다 */}
-                {splitJaSentences(l.ja).map((sen, k) => (
-                  <span key={k} className="block">
+                {sentenceSpans(l.ja).map(({ sen, start }) => (
+                  <span key={start} className="block" data-sen-start={start}>
                     {sen}
                   </span>
                 ))}
@@ -101,6 +102,23 @@ function splitJaSentences(text: string): string[] {
   const parts = text.match(/[^。！？!?]+(?:[。！？!?]+[」』）)]*)?|[。！？!?]+[」』）)]*/g);
   if (!parts || parts.join("") !== text) return [text];
   return parts;
+}
+
+/** 문장 조각과 그 시작 글자 위치 */
+function sentenceSpans(text: string): { sen: string; start: number }[] {
+  let at = 0;
+  return splitJaSentences(text).map((sen) => {
+    const start = at;
+    at += sen.length;
+    return { sen, start };
+  });
+}
+
+/** 탭한 문장의 머리를 줄 안 글자 비율로(첫 문장·문장 밖 탭 = 0 → 줄 시작) */
+function sentenceStartFrac(target: EventTarget | null, text: string): number {
+  const el = target instanceof Element ? target.closest("[data-sen-start]") : null;
+  const start = Number(el?.getAttribute("data-sen-start") ?? 0);
+  return text.length > 0 && Number.isFinite(start) && start > 0 ? Math.min(start / text.length, 0.99) : 0;
 }
 
 function choiceCls(answered: boolean, isAns: boolean, isPicked: boolean): string {

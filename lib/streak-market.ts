@@ -187,6 +187,8 @@ export interface MarketSubscribeInput {
   person: Person;
   courseId: MarketCourseId;
   planDays: number;
+  /** 기존 기록 이어받기(§28-12) — 시작일을 그 사람·코스의 이어받을 수 있는 첫 한 날로 당긴다. 영어회화는 없다 */
+  inherit?: boolean;
 }
 
 export type SubscribeDecision =
@@ -203,16 +205,73 @@ export function validateSubscribeInput(input: MarketSubscribeInput): string | nu
   return null;
 }
 
-/** 같은 사람·코스에 status active 문서가 있으면 409 — 기록 읽기에 기대지 않는다 */
+// ---------------------------------------------------------------------------
+// 기존 기록 이어받기(§28-12 — 2026-12-11 사용자 요청 "기존 내역을 승계")
+// ---------------------------------------------------------------------------
+
+/** 이어받기가 되는 코스 — 기존 영역 래퍼만. 영어회화는 진도가 구독 id에 묶인 회차라 이어받을 기록이 없다 */
+export function marketCanInherit(courseId: MarketCourseId): boolean {
+  return courseId !== "en-talk";
+}
+
+/**
+ * 이어받기 바닥 — 같은 사람·코스의 끝난 구독이 이미 센 날은 다시 세지 않는다(두 번 승계 금지).
+ * 완강 → 완강일 다음 날, 중단 → 중단한 날(래퍼는 중단한 날을 세지 않는다 — marketStopCountsStopDay). 그중 가장 늦은 날. 없으면 null.
+ * **확정 저장한 `doneDays`가 0인** 중단 구독(오늘 구독하고 바로 중단 등 — 센 날이 없다)은 바닥이 아니다. 지금 남은 기록으로 다시 판정하지 않는다
+ * (중단 뒤 기록을 취소해도 그 구독이 센 날은 그대로 막는다 — Codex 리뷰 P2). doneDays를 모르는(null) 중단 문서는 바닥으로 둔다.
+ * 완강인데 완강일이 없거나 중단인데 중단 시각이 없는 깨진 문서는 이어받지 않는다(그 구독이 센 날을 모른다 — 보수적).
+ */
+export function marketInheritFloor(person: Person, courseId: MarketCourseId, existing: readonly StreakSubscriptionRecord[]): string | null {
+  const NEVER = "9999-12-31";
+  let floor: string | null = null;
+  for (const s of existing) {
+    if (s.person !== person || s.courseId !== courseId || s.status === "active") continue;
+    let f: string;
+    if (s.status === "completed") f = s.completedOn ? shiftDateString(s.completedOn, 1) : NEVER;
+    else if (s.doneDays === 0) continue;
+    else if (s.stoppedAt) f = marketStopCountsStopDay(courseId) ? shiftDateString(kstDateString(s.stoppedAt), 1) : kstDateString(s.stoppedAt);
+    else f = NEVER;
+    if (floor === null || f > floor) floor = f;
+  }
+  return floor;
+}
+
+/** 이어받을 수 있는 것 — 바닥 이후(포함) 오늘까지의 한 날 중 첫날과 수. 이어받을 날이 없거나 기록을 모르면 null */
+export function marketInheritStart(
+  person: Person,
+  courseId: MarketCourseId,
+  existing: readonly StreakSubscriptionRecord[],
+  keptDays: Iterable<string> | null,
+  today: string,
+): { startDay: string; days: number } | null {
+  if (!marketCanInherit(courseId) || keptDays === null) return null;
+  const set = new Set(keptDays);
+  const floor = marketInheritFloor(person, courseId, existing);
+  const days = [...set].filter((d) => DAY_RE.test(d) && d <= today && (floor === null || d >= floor)).sort();
+  if (days.length === 0) return null;
+  return { startDay: days[0], days: days.length };
+}
+
+/**
+ * 같은 사람·코스에 status active 문서가 있으면 409 — 기록 읽기에 기대지 않는다.
+ * 이어받기(input.inherit)면 시작일 = marketInheritStart의 첫날(이어받을 날이 없으면 오늘). keptDays는 원자 단위 밖에서 스트릭 조립이 만든
+ * 그 사람·코스 한 판 날짜(판정이 아니라 입력 — 둘째 판정 금지 §28-1). 모르면(null) 이어받기는 거부한다(오늘로 조용히 바꾸지 않는다).
+ */
 export function decideSubscribe(
   input: MarketSubscribeInput,
   existing: readonly StreakSubscriptionRecord[],
-  ctx: { todayKst: string; nowIso: string; newId: string },
+  ctx: { todayKst: string; nowIso: string; newId: string; keptDays?: Iterable<string> | null },
 ): SubscribeDecision {
   const bad = validateSubscribeInput(input);
   if (bad) return { kind: "invalid", messageKo: bad };
   const cur = existing.find((s) => s.person === input.person && s.courseId === input.courseId && s.status === "active");
   if (cur) return { kind: "already_active", existing: cur };
+  let startDay = ctx.todayKst;
+  if (input.inherit) {
+    if (!marketCanInherit(input.courseId)) return { kind: "invalid", messageKo: "이 코스는 기존 기록을 이어받을 수 없어요." };
+    if (ctx.keptDays === undefined || ctx.keptDays === null) return { kind: "invalid", messageKo: "기존 기록을 읽지 못했어요. 잠시 뒤 다시 해 주세요." };
+    startDay = marketInheritStart(input.person, input.courseId, existing, ctx.keptDays, ctx.todayKst)?.startDay ?? ctx.todayKst;
+  }
   return {
     kind: "ok",
     record: {
@@ -220,7 +279,7 @@ export function decideSubscribe(
       person: input.person,
       courseId: input.courseId,
       planDays: input.planDays,
-      startDay: ctx.todayKst,
+      startDay,
       status: "active",
       createdAt: ctx.nowIso,
       stoppedAt: null,
@@ -427,11 +486,21 @@ export function marketDayKo(day: string): string {
 }
 
 /** GET /api/market — 200 */
+/** 이어받기 미리보기(§28-12) — 진행 중 구독이 없는 사람·래퍼 코스마다, 이어받을 날이 있을 때만 */
+export interface MarketInheritOption {
+  person: Person;
+  courseId: MarketCourseId;
+  startDay: string;
+  days: number;
+}
+
 export interface MarketOk {
   ok: true;
   today: string;
   catalog: readonly MarketCourse[];
   subscriptions: MarketSubscriptionView[];
+  /** 스트릭 조립을 못 읽었으면 빈 배열(이어받기 칸을 띄우지 않는다) */
+  inherit: MarketInheritOption[];
 }
 export type MarketResponse = MarketOk | { ok: false; error: "load_failed"; messageKo: string };
 

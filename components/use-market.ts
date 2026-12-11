@@ -83,7 +83,7 @@ export function useMarket(): MarketOk | null | undefined {
 }
 
 /** 구독하기(POST /api/market/subscriptions) — 결과 본문 그대로. 성공하면 마켓 조각을 다시 읽게 한다 */
-export async function subscribeMarket(input: { person: string; courseId: string; planDays: number }): Promise<import("@/lib/streak-market").MarketSubscribeResponse | null> {
+export async function subscribeMarket(input: { person: string; courseId: string; planDays: number; inherit?: boolean }): Promise<import("@/lib/streak-market").MarketSubscribeResponse | null> {
   try {
     const res = await fetch("/api/market/subscriptions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) });
     const body = (await res.json().catch(() => null)) as import("@/lib/streak-market").MarketSubscribeResponse | null;

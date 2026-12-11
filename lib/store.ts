@@ -1677,7 +1677,7 @@ export interface StudyStore {
   /** 전체(가족 규모) */
   listStreakSubscriptions(): Promise<StreakSubscriptionRecord[]>;
   /** 구독 — 같은 사람·코스에 status active 문서가 있으면 already_active(decideSubscribe를 원자 단위 안에서, 구독 문서만으로) */
-  createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string }): Promise<SubscribeDecision>;
+  createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string; keptDays?: Iterable<string> | null }): Promise<SubscribeDecision>;
   /** 중단 — 완강 확정 문서 409, 이미 중단 멱등(decideStop을 원자 단위 안에서). doneDays는 밖에서 파생한 기록값 */
   stopStreakSubscription(id: string, ctx: { nowIso: string; doneDays: number | null }): Promise<StopDecision>;
   /** 완강 확정(조건부 — 아직 active일 때만, decideFinalize). 래퍼 코스는 GET /api/market이 처음 본 때 부른다 */
@@ -3675,7 +3675,7 @@ class JsonFileStore implements BookCardStore {
     return (await readDb()).streakSubscriptions.slice();
   }
 
-  async createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string }): Promise<SubscribeDecision> {
+  async createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string; keptDays?: Iterable<string> | null }): Promise<SubscribeDecision> {
     const newId = randomUUID();
     return this.mutate((db) => {
       const d = decideSubscribe(input, db.streakSubscriptions, { ...ctx, newId });

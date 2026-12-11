@@ -2500,7 +2500,7 @@ export class FirestoreStore implements StudyStore {
     return frameFirestoreData(body);
   }
 
-  async createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string }): Promise<SubscribeDecision> {
+  async createStreakSubscription(input: MarketSubscribeInput, ctx: { todayKst: string; nowIso: string; keptDays?: Iterable<string> | null }): Promise<SubscribeDecision> {
     const newId = this.streakSubscriptions().doc().id;
     return getDb().runTransaction(async (tx): Promise<SubscribeDecision> => {
       // where 하나(person) — 단일 필드 색인이라 복합 색인 불필요

@@ -887,8 +887,9 @@ function report() {
     );
     add(
       A,
-      "§15-8 청해·모의 대본 줄 — 공개 뒤에만(청해 done · 연습 answered · 실전은 섹션 끝 MockRevealCard) · 원음 시각이면 이동, 아니면 그 줄만 합성 단발 · 실전 풀이 중 MockHead엔 연결 없음",
-      /const frac = tapFrac\(e, l\.ja, "ja-JP"\);\s*if \(\s*audio\.seekLine\(i, frac, \(\) => \{\s*pauseAllMedia\(\);\s*speakLineFrac\(l\.ja, frac\);\s*\}\)\s*\)\s*return;\s*pauseAllMedia\(\);\s*speakLineFromTap\(e, l\.ja\);/.test(exc) &&
+      "§15-8 청해·모의 대본 줄 — 공개 뒤에만(청해 done · 연습 answered · 실전은 섹션 끝 MockRevealCard) · 문장 탭 = 그 문장 머리(단어 비율 아님) · 원음 시각이면 이동, 아니면 그 줄만 합성 단발 · 실전 풀이 중 MockHead엔 연결 없음",
+      /const frac = sentenceStartFrac\(e\.target, l\.ja\);\s*if \(\s*audio\.seekLine\(i, frac, \(\) => \{\s*pauseAllMedia\(\);\s*speakLineFrac\(l\.ja, frac\);\s*\}\)\s*\)\s*return;\s*pauseAllMedia\(\);\s*speakLineFrac\(l\.ja, frac\);/.test(exc) &&
+        /<span key=\{start\} className="block" data-sen-start=\{start\}>/.test(exc) &&
         /\{done \? \([\s\S]{0,300}<ScriptLines lines=\{item\.script\} audio=\{lineAudio\} withKo \/>/.test(exc) &&
         /revealScript=\{answered\} onAudioElement=\{lineAudio\.onAudioElement\}/.test(exc) &&
         /\{answered \? <MockExplain v=\{v\} audio=\{lineAudio\} \/> : null\}/.test(exc) &&

@@ -20,6 +20,9 @@ import {
   decideStop,
   decideSubscribe,
   inProgressOf,
+  marketCanInherit,
+  marketInheritFloor,
+  marketInheritStart,
   marketCourseHref,
   marketDoneDaysBeforeStop,
   marketDoneWord,
@@ -179,8 +182,37 @@ const talkSub = (o: Partial<StreakSubscriptionRecord> = {}) => sub({ id: "t1", c
   add(A, "같은 사람·코스 active 문서 → 409 already_active(기존 id)", dup.kind === "already_active" && dup.existing.id === "old");
   add(A, "다른 사람의 같은 코스는 막지 않는다", decideSubscribe({ person: "mama", courseId: "en-talk", planDays: 30 }, [live], ctx).kind === "ok");
   add(A, "완강 확정·중단 문서 뒤 재구독 → 새 구독", decideSubscribe({ person: "appa", courseId: "en-talk", planDays: 30 }, [sub({ courseId: "en-talk", status: "completed", completedOn: "2026-12-05", doneDays: 30 }), sub({ id: "x", courseId: "en-talk", status: "stopped", stoppedAt: iso("2026-12-02") })], ctx).kind === "ok");
-  // 409 판정은 구독 문서만 본다 — 결정 함수가 기록 인자를 받지 않는다(§28-11 1)
-  add(A, "409 판정 입력 = 구독 문서만(기록 인자 없음)", decideSubscribe.length === 3 && decideStop.length === 2 && decideFinalize.length === 2);
+  // §28-12 기존 기록 이어받기
+  {
+    const kept = ["2026-11-20", "2026-11-21", "2026-11-25", "2026-12-03", "2026-12-10", "2026-12-11"];
+    const inh = decideSubscribe({ person: "appa", courseId: "workout", planDays: 30, inherit: true }, [], { ...ctx, keptDays: kept });
+    add(A, "이어받기 → startDay = 첫 한 날(오늘 뒤 날짜는 무시)", inh.kind === "ok" && inh.record.startDay === "2026-11-20" && inh.record.status === "active");
+    const st = marketInheritStart("appa", "workout", [], kept, TODAY);
+    add(A, "미리보기 = 오늘까지 한 날 수", st?.startDay === "2026-11-20" && st.days === 5, JSON.stringify(st));
+    add(A, "이어받을 날이 없으면 오늘부터(미리보기 null)", (() => {
+      const d = decideSubscribe({ person: "appa", courseId: "ja-daily", planDays: 90, inherit: true }, [], { ...ctx, keptDays: [] });
+      return d.kind === "ok" && d.record.startDay === TODAY && marketInheritStart("appa", "ja-daily", [], [], TODAY) === null;
+    })());
+    add(A, "기록을 모르면(null·없음) 이어받기 400 — 오늘로 조용히 바꾸지 않는다", decideSubscribe({ person: "appa", courseId: "workout", planDays: 30, inherit: true }, [], { ...ctx, keptDays: null }).kind === "invalid" && decideSubscribe({ person: "appa", courseId: "workout", planDays: 30, inherit: true }, [], ctx).kind === "invalid");
+    add(A, "영어회화는 이어받기 없음(400 · 미리보기 null)", !marketCanInherit("en-talk") && decideSubscribe({ person: "appa", courseId: "en-talk", planDays: 90, inherit: true }, [], { ...ctx, keptDays: kept }).kind === "invalid" && marketInheritStart("appa", "en-talk", [], kept, TODAY) === null && MARKET_COURSE_IDS.filter((c) => c !== "en-talk").every(marketCanInherit));
+    add(A, "이어받기 아니면 keptDays가 있어도 오늘부터", (() => {
+      const d = decideSubscribe({ person: "appa", courseId: "workout", planDays: 30 }, [], { ...ctx, keptDays: kept });
+      return d.kind === "ok" && d.record.startDay === TODAY;
+    })());
+    const done = sub({ id: "c1", startDay: "2026-11-01", status: "completed", completedOn: "2026-11-21", doneDays: 30 });
+    const stop = sub({ id: "p1", startDay: "2026-11-22", status: "stopped", stoppedAt: iso("2026-12-03") });
+    add(A, "두 번 승계 금지 — 완강 구독 뒤는 완강일 다음 날부터", marketInheritFloor("appa", "workout", [done]) === "2026-11-22" && marketInheritStart("appa", "workout", [done], kept, TODAY)?.startDay === "2026-11-25");
+    add(A, "중단 구독 뒤는 중단한 날부터(래퍼는 중단한 날을 세지 않았다)", marketInheritStart("appa", "workout", [done, stop], kept, TODAY)?.startDay === "2026-12-03" && marketInheritStart("appa", "workout", [done, stop], kept, TODAY)?.days === 2);
+    add(A, "확정 doneDays 0인 중단 구독(오늘 구독·오늘 중단)은 바닥이 아니다", marketInheritStart("appa", "workout", [sub({ id: "z", startDay: TODAY, status: "stopped", stoppedAt: iso(TODAY), doneDays: 0 })], kept, TODAY)?.startDay === "2026-11-20");
+    add(A, "중단 뒤 기록이 사라져도 확정 doneDays>0이면 바닥 유지(남은 기록으로 다시 판정 안 함)", marketInheritStart("appa", "workout", [sub({ id: "y", startDay: "2026-11-01", status: "stopped", stoppedAt: iso("2026-12-03"), doneDays: 3 })], ["2026-11-02", "2026-12-04"], TODAY)?.startDay === "2026-12-04");
+    add(A, "doneDays 모르는(null) 중단 구독은 바닥으로 둔다", marketInheritFloor("appa", "workout", [sub({ id: "q", status: "stopped", stoppedAt: iso("2026-12-03"), doneDays: null })]) === "2026-12-03");
+    add(A, "다른 사람·다른 코스·진행 중 구독은 바닥이 아니다", marketInheritFloor("appa", "workout", [sub({ person: "mama", status: "completed", completedOn: "2026-12-09" }), sub({ courseId: "ja-daily", status: "completed", completedOn: "2026-12-09" }), sub()]) === null);
+    add(A, "완강일 없는 깨진 완강 문서 → 이어받지 않는다(보수적)", marketInheritStart("appa", "workout", [sub({ status: "completed", completedOn: null })], kept, TODAY) === null);
+    const dupInh = decideSubscribe({ person: "appa", courseId: "workout", planDays: 30, inherit: true }, [sub({ id: "live" })], { ...ctx, keptDays: null });
+    add(A, "진행 중이면 이어받기여도 409가 먼저(기록 모름과 무관)", dupInh.kind === "already_active" && dupInh.existing.id === "live");
+  }
+  // 409 판정은 구독 문서만 본다 — 기록(keptDays)은 이어받기 시작일에만 쓴다(§28-11 1 · §28-12)
+  add(A, "409 판정 입력 = 구독 문서만(기록은 ctx의 선택 칸 — 시작일에만)", decideSubscribe.length === 3 && decideStop.length === 2 && decideFinalize.length === 2);
 
   const stopped = decideStop(sub(), { nowIso: iso(TODAY), doneDays: 7 });
   add(A, "중단 → stopped · stoppedAt · doneDays 고정", stopped.kind === "ok" && stopped.record.status === "stopped" && stopped.record.stoppedAt === iso(TODAY) && stopped.record.doneDays === 7);

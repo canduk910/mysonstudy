@@ -4,6 +4,7 @@
  * components/market-view.tsx — 🛒 스트릭 마켓 `/market`(SPEC §28-3 · §28-11 9·10). 탭 둘:
  *
  * - **마켓** — 코스 카드(이름·한 줄 설명·하루 분량·대상). 사람마다 "구독하기" → 일정 칩(그 코스 일정만, 기본값 선택) → 확인.
+ *   이어받을 기존 기록이 있으면 "기존 기록 이어받기" 칸(기본 켬 — §28-12).
  *   이미 진행 중이면 "구독 중 · n/N일"(누르면 코스 화면).
  * - **스트릭 목록** — 표(행 = 코스, 열 = 아빠·엄마·은우). 칸 = 대상 밖 "·" / 구독 안 함 "—" / 진행 중 "🔥 n/N일" + 막대 /
  *   "🏅 완강"(영어회화) · "🎯 목표 달성"(기존 영역) + 날짜 / "⏸ 중단 · n/N일" / 기록을 다 못 읽음(막대 없음). 지난 완강 수도 같이.
@@ -59,6 +60,10 @@ function SubscribeRow({ course, person, data }: { course: MarketCourse; person: 
   const [plan, setPlan] = useState(course.defaultPlan);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  // 기존 기록 이어받기(§28-12) — 이어받을 날이 있을 때만 칸을 보이고, 기본은 켬(사용자 요청 "기존 내역을 승계")
+  const inheritOpt = (data.inherit ?? []).find((o) => o.person === person && o.courseId === course.id) ?? null;
+  const [inherit, setInherit] = useState(true);
+  const useInherit = inheritOpt !== null && inherit;
   if (live) {
     return (
       <Link href={marketCourseHref(course.id, person)} className="flex items-center justify-between gap-2 rounded-[var(--radius-box)] border border-line px-3 py-2" data-testid={`market-live-${course.id}-${person}`}>
@@ -72,7 +77,7 @@ function SubscribeRow({ course, person, data }: { course: MarketCourse; person: 
   async function confirm() {
     setBusy(true);
     setMsg(null);
-    const r = await subscribeMarket({ person, courseId: course.id, planDays: plan });
+    const r = await subscribeMarket({ person, courseId: course.id, planDays: plan, ...(useInherit ? { inherit: true } : {}) });
     setBusy(false);
     if (r?.ok) setOpen(false);
     else if (r && !r.ok && r.error === "already_active") setMsg("이미 진행 중인 구독이 있어요 — 화면을 새로 읽었어요.");
@@ -105,6 +110,15 @@ function SubscribeRow({ course, person, data }: { course: MarketCourse; person: 
               </button>
             ))}
           </div>
+          {inheritOpt ? (
+            <label className="t-caption mt-3 flex items-start gap-2" data-testid={`market-inherit-${course.id}-${person}`}>
+              <input type="checkbox" className="mt-0.5" checked={inherit} onChange={(e) => setInherit(e.target.checked)} />
+              <span>
+                기존 기록 이어받기 — {marketDayKo(inheritOpt.startDay)}부터 한 날 <b>{inheritOpt.days}일</b>을 진도에 넣어요
+                {inherit && inheritOpt.days >= plan ? <span className="block text-accent-ink">고른 일정({plan}일)을 이미 채워서 바로 목표 달성으로 기록돼요.</span> : null}
+              </span>
+            </label>
+          ) : null}
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="button" className="u-btn u-btn-primary !py-1" disabled={busy} onClick={() => void confirm()} data-testid={`market-confirm-${course.id}-${person}`}>
               {busy ? "구독하는 중…" : `${plan}일 구독`}
