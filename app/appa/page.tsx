@@ -6,7 +6,7 @@
 
 import type { Metadata } from "next";
 import Link from "next/link";
-import { EnTalkHubCard, MyStreaks } from "@/components/my-streaks";
+import { EnTalkHubCard, MyStreaks, SubscribedOnly } from "@/components/my-streaks";
 
 export const metadata: Metadata = {
   title: "아빠의 습관 · 은우학습",
@@ -60,23 +60,27 @@ export default function AppaHubPage() {
         </Link>
 
         {/* 사람별 기록(SPEC §29-2) — 다른 가족의 코스도 아빠 경로로(기록은 아빠 것만) */}
-        <Link href="/appa/mom" className="u-entry u-entry-secondary">
-          <span className="u-entry-icon" aria-hidden>
-            💬
-          </span>
-          <span className="u-entry-title">생활영어 · 소리 블록</span>
-          <span className="u-entry-desc">엄마와 같은 소리 블록 1년 과정 — 틀로 듣고 따라 하고 말해요. 진도·기록은 아빠 것만.</span>
-        </Link>
+        <SubscribedOnly person="appa" courseId="mom-english">
+          <Link href="/appa/mom" className="u-entry u-entry-secondary">
+            <span className="u-entry-icon" aria-hidden>
+              💬
+            </span>
+            <span className="u-entry-title">생활영어 · 소리 블록</span>
+            <span className="u-entry-desc">엄마와 같은 소리 블록 1년 과정 — 틀로 듣고 따라 하고 말해요. 진도·기록은 아빠 것만.</span>
+          </Link>
+        </SubscribedOnly>
 
-        {/* 🗽 매일 영어회화(SPEC §28-3) — 세 허브 모두의 과목 목록에 */}
+        {/* 🗽 매일 영어회화(SPEC §28-3) — 구독 중·완강일 때만. 다른 가족 코스 카드도 같은 규칙(SubscribedOnly — 2026-12-12) */}
         {/* 📗 영어 단어장·자유대화(SPEC §29-9 5) — 은우 영어 코스를 아빠 경로로(단어장은 공용, 시험·대화 기록은 아빠 것만) */}
-        <Link href="/appa/english" className="u-entry u-entry-secondary">
-          <span className="u-entry-icon" aria-hidden>
-            📗
-          </span>
-          <span className="u-entry-title">영어 단어장·자유대화</span>
-          <span className="u-entry-desc">가족이 함께 만든 단어장으로 시험 보고, Sunny 선생님과 5분 영어 대화. 기록은 아빠 것만.</span>
-        </Link>
+        <SubscribedOnly person="appa" courseId="eunwoo-english">
+          <Link href="/appa/english" className="u-entry u-entry-secondary">
+            <span className="u-entry-icon" aria-hidden>
+              📗
+            </span>
+            <span className="u-entry-title">영어 단어장·자유대화</span>
+            <span className="u-entry-desc">가족이 함께 만든 단어장으로 시험 보고, Sunny 선생님과 5분 영어 대화. 기록은 아빠 것만.</span>
+          </Link>
+        </SubscribedOnly>
 
         <EnTalkHubCard person="appa" />
       </div>

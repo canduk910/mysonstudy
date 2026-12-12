@@ -5,14 +5,15 @@
  *
  * - `MyStreaks` — 그 사람의 진행 중·완강 구독(코스 이름 · n/N일 · 🏅/🎯)을 카드로, 누르면 그 코스 화면. 끝에 "🛒 마켓에서 고르기".
  *   구독이 처음 완강으로 보이면 한 번 축하 배너(기기 localStorage — 구독 id 기준 한 번).
- * - `EnTalkHubCard` — 과목 목록의 🗽 매일 영어회화 카드(구독 안 했으면 "구독하고 시작하기").
+ * - `EnTalkHubCard` — 과목 목록의 🗽 매일 영어회화 카드(구독 중·완강일 때만 — 구독은 🛒 마켓에서).
+ * - `SubscribedOnly` — 다른 가족 코스 카드를 구독 중·완강일 때만 보이게 감싼다(2026-12-12).
  * 둘 다 `useMarket`(한 요청 공유). 못 읽으면 문구 없이 링크만(조용한 폴백). AI 없음.
  */
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Person } from "@/lib/person-area";
-import { inProgressOf, marketCourseHref, marketCourseOf, marketDoneWord, subscriptionStatusKo, subscriptionsOf, type MarketSubscriptionView } from "@/lib/streak-market";
+import { inProgressOf, marketCourseHref, marketCourseOf, marketDoneWord, marketHubCardShown, subscriptionStatusKo, subscriptionsOf, type MarketCourseId, type MarketSubscriptionView } from "@/lib/streak-market";
 import { useMarket } from "@/components/use-market";
 
 const CELEBRATED_KEY = "market-celebrated";
@@ -109,8 +110,20 @@ export function MyStreaks({ person }: { person: Person }) {
   );
 }
 
+/**
+ * 사람 허브 과목 목록의 **다른 가족 코스 카드**(SPEC §28-3·§29-2) — 그 사람이 그 코스를 구독 중이거나 완강했을 때만 보인다.
+ * 기준은 "내 스트릭"과 같다(코스별 최신 구독이 진행 중·완강). 읽는 중에는 숨기고(전부 떴다 사라지지 않게),
+ * 마켓을 못 읽으면 보인다(조용한 폴백 — 길을 막지 않는다). 주인 영역 카드는 이 문을 거치지 않는다.
+ */
+/** 다른 가족 코스 카드 문 — `marketHubCardShown`(lib/streak-market.ts)이 참일 때만 children을 보인다 */
+export function SubscribedOnly({ person, courseId, children }: { person: Person; courseId: MarketCourseId; children: ReactNode }) {
+  const data = useMarket();
+  return marketHubCardShown(data, person, courseId) ? <>{children}</> : null;
+}
+
 export function EnTalkHubCard({ person }: { person: Person }) {
   const data = useMarket();
+  if (!marketHubCardShown(data, person, "en-talk")) return null;
   const live = data ? inProgressOf(data.subscriptions, person, "en-talk") : null;
   const latest = data ? subscriptionsOf(data.subscriptions, person, "en-talk")[0] : undefined;
   let desc = "하루 한 회차 — 오늘의 표현 · 듣기 · 따라 말하기 · 🎤 말하기 체크. 100일치를 일정(30~200일)에 맞춰요.";

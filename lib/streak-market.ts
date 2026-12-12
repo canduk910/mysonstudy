@@ -446,6 +446,18 @@ export function inProgressOf(subs: readonly MarketSubscriptionView[], person: Pe
   return subscriptionsOf(subs, person, courseId).find((s) => s.status === "active" && s.progress.status !== "completed") ?? null;
 }
 
+/**
+ * 사람 허브 과목 목록의 **다른 가족 코스 카드**를 보일지(SPEC §28-3, 2026-12-12) — 그 사람의 그 코스 최신 구독이 진행 중·완강일 때만.
+ * 기준은 "내 스트릭"과 같다. undefined(읽는 중)는 숨김(전부 떴다 사라지지 않게), null(못 읽음)은 보임(조용한 폴백 — 길을 막지 않는다).
+ * 주인 영역 카드(아빠 일본어·토익·운동, 엄마 생활영어, 은우 영어·수학)는 이 판정을 거치지 않는다.
+ */
+export function marketHubCardShown(data: Pick<MarketOk, "subscriptions"> | null | undefined, person: Person, courseId: MarketCourseId): boolean {
+  if (data === undefined) return false;
+  if (data === null) return true;
+  const latest = subscriptionsOf(data.subscriptions, person, courseId)[0];
+  return !!latest && (latest.progress.status === "active" || latest.progress.status === "completed");
+}
+
 /** 완강을 부르는 이름(§28-11 9) — 영어회화는 🏅 완강, 기존 영역 래퍼는 🎯 목표 달성 */
 export function marketDoneWord(courseId: MarketCourseId): { emoji: string; word: string } {
   return courseId === "en-talk" ? { emoji: "🏅", word: "완강" } : { emoji: "🎯", word: "목표 달성" };

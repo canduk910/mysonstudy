@@ -15,6 +15,8 @@ import { STREAK_REFRESH_EVENT } from "@/lib/streak";
 const MARKET_REFRESH_EVENT = "eunwoo:market-refresh";
 /** 한 번 읽은 마켓을 이만큼 나눠 쓴다(화면을 옮겨 다닐 때 같은 데이터를 다시 받지 않게) */
 const SHARE_MS = 30_000;
+/** 마켓 읽기 기한 — 넘기면 못 읽음(null) */
+const MARKET_FETCH_TIMEOUT_MS = 10_000;
 
 /**
  * 모듈 공유 상태 — 세대(gen)로 늦게 온 옛 응답을 버린다(Codex 리뷰 P3).
@@ -28,7 +30,8 @@ let streakHooked = false;
 function fetchMarket(): Promise<MarketOk | null> {
   const g = gen;
   if (inflight && inflight.gen === g) return inflight.p;
-  const p = fetch("/api/market", { cache: "no-store" })
+  // 기한 — 응답이 매달려도 "읽는 중"에 머물지 않고 못 읽음(null)으로 끝낸다(허브의 구독 카드가 끝내 숨지 않게 — Codex 리뷰 P2, 2026-12-12)
+  const p = fetch("/api/market", { cache: "no-store", signal: AbortSignal.timeout(MARKET_FETCH_TIMEOUT_MS) })
     .then((r) => r.json() as Promise<MarketResponse>)
     .then((b) => (b && b.ok ? b : null))
     .catch(() => null)

@@ -26,6 +26,7 @@ import {
   marketCourseHref,
   marketDoneDaysBeforeStop,
   marketDoneWord,
+  marketHubCardShown,
   marketProgress,
   marketStopCountsStopDay,
   normalizeStreakSubscription,
@@ -273,6 +274,13 @@ const talkSub = (o: Partial<StreakSubscriptionRecord> = {}) => sub({ id: "t1", c
   const subs = [view({ id: "a", courseId: "en-talk", status: "completed", completedOn: "2026-12-06", doneDays: 30 }, null), view({ id: "b", courseId: "workout", status: "completed", completedOn: "2026-12-06", doneDays: 30 }, null), view({ id: "c", courseId: "ja-daily", planDays: 30 }, null)];
   const t = completedCountOf(subs, "appa");
   add(A, "사람별 합계 — 🏅 완강(영어회화)·🎯 달성(래퍼) 따로 · 모르는 진행 중이 있으면 unknown(?)", t.done === 1 && t.goal === 1 && t.unknown && !completedCountOf(subs.slice(0, 2), "appa").unknown);
+  // 허브 과목 카드(SPEC §28-3, 2026-12-12) — 다른 가족 코스 카드는 그 사람 최신 구독이 진행 중·완강일 때만
+  const hub = (list: MarketSubscriptionView[]) => ({ subscriptions: list });
+  const oldDone = view({ id: "h1", person: "mama", courseId: "workout", status: "completed", completedOn: "2026-12-06", doneDays: 30, createdAt: iso("2026-11-01") }, null);
+  const newStop = view({ id: "h2", person: "mama", courseId: "workout", status: "stopped", stoppedAt: iso("2026-12-08"), doneDays: 2, createdAt: iso("2026-12-07") }, null);
+  add(A, "허브 카드 — 구독 없음 숨김 · 진행 중·완강 보임", !marketHubCardShown(hub([]), "mama", "workout") && marketHubCardShown(hub([view({ person: "mama" }, [])]), "mama", "workout") && marketHubCardShown(hub([oldDone]), "mama", "workout"));
+  add(A, "허브 카드 — 최신이 중단이면 숨김(예전 완강이 있어도) · 다른 사람·코스 구독은 무관", !marketHubCardShown(hub([oldDone, newStop]), "mama", "workout") && !marketHubCardShown(hub([view({ person: "appa" }, [])]), "mama", "workout") && !marketHubCardShown(hub([view({ person: "mama", courseId: "ja-daily" }, [])]), "mama", "workout"));
+  add(A, "허브 카드 — 읽는 중(undefined) 숨김 · 못 읽음(null) 보임(길을 막지 않는다)", !marketHubCardShown(undefined, "mama", "workout") && marketHubCardShown(null, "mama", "workout"));
   add(A, "진행 중 = active이고 완강 전(파생 완강이면 진행 중 아님)", inProgressOf([view({ planDays: 2 }, ["2026-12-02", "2026-12-03"])], "appa", "workout") === null && inProgressOf([view({}, ["2026-12-02"])], "appa", "workout") !== null);
 }
 
@@ -561,6 +569,17 @@ async function packCheck() {
     const s = src(`../app/${h}/page.tsx`);
     return new RegExp(`<MyStreaks person="${h}" />`).test(s) && new RegExp(`<EnTalkHubCard person="${h}" />`).test(s);
   }));
+  // 다른 가족 코스 카드는 SubscribedOnly로 감싼다 — 주인 영역 카드는 감싸지 않는다(2026-12-12)
+  const guestCards: Record<string, [string, string][]> = {
+    appa: [["/appa/mom", "mom-english"], ["/appa/english", "eunwoo-english"]],
+    mama: [["/mama/japanese/daily", "ja-daily"], ["/mama/workout", "workout"], ["/mama/english", "eunwoo-english"]],
+    eunwoo: [["/eunwoo/japanese/daily", "ja-daily"], ["/eunwoo/mom", "mom-english"], ["/eunwoo/workout", "workout"]],
+  };
+  const ownerCards: Record<string, string[]> = { appa: ["/japanese", "/toeic", "/appa/workout"], mama: ["/mama/mom"], eunwoo: ["/english", "/math"] };
+  add(B, "허브 — 다른 가족 코스 카드는 구독 중·완강일 때만(SubscribedOnly) · 주인 카드는 늘 · 영어회화 카드도 같은 판정 · 마켓 읽기 10초 기한", ["appa", "mama", "eunwoo"].every((h) => {
+    const s = src(`../app/${h}/page.tsx`);
+    return guestCards[h].every(([href, c]) => new RegExp(`<SubscribedOnly person="${h}" courseId="${c}">\\s*<Link href="${href.replace(/\//g, "\\/")}"`).test(s)) && ownerCards[h].every((href) => new RegExp(`\\n\\s*<Link href="${href.replace(/\//g, "\\/")}"`).test(s) && !new RegExp(`<SubscribedOnly[^>]*>\\s*<Link href="${href.replace(/\//g, "\\/")}"`).test(s));
+  }) && /export function EnTalkHubCard[\s\S]{0,120}if \(!marketHubCardShown\(data, person, "en-talk"\)\) return null;/.test(src("../components/my-streaks.tsx")) && /export function SubscribedOnly[\s\S]{0,200}return marketHubCardShown\(data, person, courseId\) \? <>\{children\}<\/> : null;/.test(src("../components/my-streaks.tsx")) && /AbortSignal\.timeout\(MARKET_FETCH_TIMEOUT_MS\)/.test(src("../components/use-market.ts")));
   add(B, "축하 배너 — 기기 localStorage · 구독 id 기준 한 번", /localStorage\.getItem\(CELEBRATED_KEY\)/.test(src("../components/my-streaks.tsx")) && /markCelebrated\(fresh\.map\(\(s\) => s\.id\)\)/.test(src("../components/my-streaks.tsx")));
   const clientFiles = ["market-view.tsx", "my-streaks.tsx", "use-market.ts", "en-talk-home.tsx", "en-talk-session-view.tsx", "en-talk-check.tsx", "use-en-talk-shadow.tsx", "en-talk-audio.ts"].map((f) => src(`../components/${f}`));
   add(B, "번들 경계 — 화면은 계약(zod)을 타입으로만 · 서버 모듈 import 0", clientFiles.every((s) => !/from "@\/lib\/en-talk-contract"/.test(s.replace(/import type [^;]+;/g, "")) && !/@\/lib\/(store|market-server|en-talk-server|streak-server|toeic-transcribe|ai\/)/.test(s)));
